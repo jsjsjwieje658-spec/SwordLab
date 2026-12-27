@@ -431,6 +431,13 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
         // -[DOJailbreaker elevatePrivileges] does: uid/gid/svuid/svgid to 0,
         // then the MAC label sandbox slot to -1, then CS_PLATFORM_BINARY.
         char unsandboxReport[16384] = {0};
+        char diagReport[24576] = {0};
+        int diagResult = runProtected(SWORD_POST_ACTION_DIAG, diagReport,
+                                      sizeof(diagReport));
+        [self appendLog:[NSString stringWithFormat:@"\n=== DIAGNOSTIC (result %d) ===\n",
+                         diagResult]];
+        [self appendLog:[self stringFromReport:diagReport capacity:sizeof(diagReport)]];
+
         int unsandboxResult = runProtected(SWORD_POST_ACTION_UNSANDBOX,
                                            unsandboxReport,
                                            sizeof(unsandboxReport));

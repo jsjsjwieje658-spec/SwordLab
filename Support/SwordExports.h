@@ -31,6 +31,9 @@ int sword_post_restore_self(char *report, size_t report_size);
 int sword_post_verify_self(char *report, size_t report_size);
 // Read-only: print the credential and label layout measured from live memory.
 int sword_post_map_self(char *report, size_t report_size);
+// Report which kernel address classes accept a 32-byte write, and map the zone
+// element that holds the label pointer. Value-preserving only.
+int sword_post_diagnose_self(char *report, size_t report_size);
 
 // Run one post-KRW action behind the same abort-to-error boundary used by the
 // exploit. A socket-transport failure must not terminate the app.
@@ -40,6 +43,8 @@ enum {
     SWORD_POST_ACTION_RESTORE = 3,
     SWORD_POST_ACTION_VERIFY = 4,
     SWORD_POST_ACTION_MAP = 5,
+    // Read geometry + write-class diagnostics; writes nothing but what it reads.
+    SWORD_POST_ACTION_DIAG = 6,
 };
 int sword_post_run_protected(int action, char *report, size_t report_size);
 

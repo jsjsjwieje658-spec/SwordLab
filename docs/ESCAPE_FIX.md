@@ -337,7 +337,71 @@ _bounded()` reads the window, patches only the 8 bytes it owns and writes the wi
 back, so clearing slot 0 at `cred + 0x88` rewrites `[cred+0x70, cred+0x90)` without
 disturbing the neighbours.
 
-### The mechanism, which is the part worth knowing
+### The device is alive, the credential is ours, and two new blockers
+
+`ownerevidence-8` ran without a reboot and the report settled several questions with
+numbers:
+
+```
+confirmed socket.usecount=0x22c: leak marker 0x100100001003 present.
+confirmed socket.cred=0xffffffdee71db820: all six id fields equal uid=501 gid=501.
+ownership: ... pcb->so = 0xffffffe0b9a7f8d0 (socket 0xffffffe0b9a7f8d0) -> linked
+cr_label not confirmed: *(cred+0x78) = 0xffffffdee71f7f40, expected 0xffffffdee71db8a0
+[-] early_kwritebuf setsockopt(rwSocket) failed!!! where=0xffffffdee71db838 rwSocket=7 errno=14
+```
+
+The credential map is unambiguous about the layout. Read as offsets from the element
+base:
+
+| offset | word | meaning |
+| --- | --- | --- |
+| `+0x10` | `0x7d`, later `0x80` | `cr_ref` - it **incremented between the two actions**, so this is a live, referenced credential |
+| `+0x18` | `0x1f5000001f5` | `cr_uid=501`, `cr_ruid=501` |
+| `+0x20` | `0x4000001f5` | `cr_svuid=501` |
+| `+0x28..0x60` | `501, 250, 286, 299, 0...` | `cr_groups[]` |
+| `+0x68` | `0x1f5000001f5` | `cr_rgid`, `cr_svgid` |
+| `+0x78` | `0xffffffdee71f7f40` | a pointer to something else, not this element |
+| `+0x90` | next element, whose `+0x18` is again `0x1f5000001f5` | **stride measured live: 0x90** |
+
+Three conclusions follow, and one of them kills a theory I have been carrying since
+the beginning:
+
+1. **The credential is real and ours.** Six id fields, a live refcount, a group list,
+   and 0x90-strided neighbours. The offsets in the table are right for this kernel.
+2. **The label is not embedded.** `*(cred+0x78)` points 0x1c720 away into a separate
+   object, so the `mac_label` lives at `cred+0x80` model is false here. My
+   `resolve_label_geometry()` was built on it, which is why it kept reporting
+   UNPROVEN.
+3. **And the panic geometry was never about the label either.** All five panics were
+   reads from the prober; `cred + 0x350` lands at `element + 0x80` for a 144-byte
+   element because `0x350 = 5*0x90 + 0x80`. That arithmetic, not a label write,
+   produced `buffer = object + 0x80, length 32` every single time. So the label write
+   may well be harmless - the prober was the only thing that ever faulted.
+
+The actual wall is now earlier in the chain: **the kernel write primitive does not
+work on this device.** Reads follow the planted address everywhere, the *plant* write
+itself succeeds (which is how reads move at all), but the data write through
+`rwSocket` dies with `EFAULT`. That is not the escape's bug: `git diff` against the
+upstream snapshot shows my only changes to this file are the missing SDK includes,
+publishing the pcb pair, and replacing `@available` with a runtime check. The write
+path is upstream code, failing upstream, on iOS 16.7.16.
+
+`geomprobe-9` is a measurement build - it writes nothing that is not already there -
+and it answers both open questions in one run:
+
+- `SWORD_POST_ACTION_DIAG` maps our credential element in anchored 32-byte windows,
+  then performs **value-preserving** writes (read the window, write the same bytes
+  back) at one address in each of the three zones the escape needs: the inpcb zone,
+  the socket zone and the cred zone. Whatever survives tells us whether `EFAULT` is
+  about the address class, the option, or the socket.
+- After each attempt it re-reads to prove the transport still works, so we also learn
+  whether `so_setfilter` replaces the corrupted filter pointer, which would be a
+  different failure mode with a different fix.
+- The label object is deliberately left untouched: its zone, size and phase are
+  unknown, and placing a window near it is the one thing that has rebooted this
+  device five times.
+
+
 
 The transport does not write 8 bytes. `set_target_kaddr()` points the inpcb's
 ICMP6 filter slot at the target and the kernel copies `sizeof(struct
