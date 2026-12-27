@@ -97,6 +97,8 @@ extern sword_system_info_t gSystemInfo;
 int sword_support_init(void);
 const char *sword_support_offsets_description(void);
 int sword_device_supported(char *reason, size_t reason_size);
+void sword_support_set_krw_socket(uint64_t socket_kaddr);
+void sword_support_set_ppl_bypass_ready(int ready);
 
 uint64_t kread64(uint64_t va);
 uint64_t kread_ptr(uint64_t va);

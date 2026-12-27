@@ -81,6 +81,9 @@ UIKit ViewController
   |
   | dlsym("sword_run_exploit") -> "sword_get_kernel_info"
   |                           -> "sword_read_kernel"
+  |                           -> "sword_post_inspect_self"
+  |                           -> "sword_post_unsandbox_self"
+  |                           -> "sword_post_restore_self"
   v
 framework-local standalone support
   - gPrimitives / gSystemInfo
@@ -91,12 +94,17 @@ framework-local standalone support
 native exploit module (unchanged KRW core)
   v
 read kernel Mach-O magic at discovered kernel base
+  v
+optional manual post-KRW self inspection / root+unsandbox probe / restore
 ```
 
 Each framework compiles its own copy of the compatibility layer. This avoids
 cross-framework symbol interposition and makes it explicit which module is
 being exercised. The app exports only read-oriented verification helpers; it
-does not expose an arbitrary kernel-write UI or API.
+does not expose an arbitrary kernel-write or arbitrary-process API. A manual,
+self-only post-KRW experiment can inspect the app's credential and, on non-PPL
+arm64 devices, perform a reversible root/unsandbox probe. See
+`docs/PPL_UNSANDBOX.md` for the PPL gate and safety boundary.
 
 The app does not load DarKSward files, open a web view, contact the loader's
 server, inject another process, install persistence, or modify system files.

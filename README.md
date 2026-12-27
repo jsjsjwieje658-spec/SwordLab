@@ -14,7 +14,9 @@ module.
 - Use only on hardware you own or are explicitly authorized to test.
 - These exploits can panic or reboot the device. Keep a backup and expect
   unstable behavior.
-- This is a research harness, not a jailbreak or an installer.
+- This is a research harness, not an installer. It now also contains a
+  self-only, manual post-KRW root/unsandbox experiment; see
+  `docs/PPL_UNSANDBOX.md`. It has no persistence or arbitrary-process API.
 - The native snapshots in this repository do not implement the A18 path
   (`pe_v2` is a stub in both modules). The runner refuses `iPhone17,*` and
   newer model identifiers instead of entering an incomplete path.
@@ -27,6 +29,10 @@ module.
   test path.
 - The IPA produced by CI is intentionally **unsigned**. It must be signed with
   suitable entitlements before installation.
+- PPL is not bypassed by this build. The self-only write path is enabled on
+  non-PPL arm64 devices; arm64e devices require a separate, target-specific
+  PPL/SPTM backend with physical write. The app reports this instead of
+  attempting a direct write to protected credential storage.
 
 ## Build
 
@@ -54,6 +60,8 @@ xcodebuild -project SwordLab.xcodeproj -scheme SwordLab \
   DarkSword, ClearSword, and the SwordLab boundary.
 - `docs/JAVASCRIPT_ANALYSIS.md` — static map of the DarKSward JavaScript
   stages. It is analysis only; none of those files are bundled or executed.
+- `docs/PPL_UNSANDBOX.md` — why KRW success is not an unsandbox, the PPL vs.
+  sandbox distinction, and the self-only post-KRW implementation/gates.
 
 ## Layout
 

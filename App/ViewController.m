@@ -11,18 +11,24 @@
 typedef int (*exploit_init_fn)(const char *flavor);
 typedef int (*sword_kernel_info_fn)(uint64_t *base, uint64_t *slide);
 typedef int (*sword_read_kernel_fn)(uint64_t address, void *buffer, size_t size);
+typedef int (*sword_post_report_fn)(char *report, size_t report_size);
 
 @interface ViewController ()
 @property (nonatomic, strong) UITextView *logView;
 @property (nonatomic, strong) UISegmentedControl *exploitSelector;
 @property (nonatomic, strong) UIButton *runButton;
 @property (nonatomic, strong) UIButton *clipboardButton;
+@property (nonatomic, strong) UIButton *inspectButton;
+@property (nonatomic, strong) UIButton *unsandboxButton;
+@property (nonatomic, strong) UIButton *restoreButton;
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UIActivityIndicatorView *activityIndicator;
 @property (nonatomic, strong) NSMutableString *pendingLog;
 @property (nonatomic) BOOL logCaptureStarted;
 @property (nonatomic, strong) dispatch_source_t logSource;
 @property (nonatomic) BOOL hasRun;
+@property (nonatomic) BOOL postBusy;
+@property (nonatomic) void *activeModuleHandle;
 @end
 
 @implementation ViewController
@@ -60,6 +66,13 @@ typedef int (*sword_read_kernel_fn)(uint64_t address, void *buffer, size_t size)
     UIButton *clearButton = [self buttonWithTitle:@"Clear" action:@selector(clearTapped)];
     clearButton.backgroundColor = [UIColor colorWithWhite:0.14 alpha:1.0];
 
+    self.inspectButton = [self buttonWithTitle:@"Inspect Self" action:@selector(inspectTapped)];
+    self.unsandboxButton = [self buttonWithTitle:@"Unsandbox Self" action:@selector(unsandboxTapped)];
+    self.restoreButton = [self buttonWithTitle:@"Restore" action:@selector(restoreTapped)];
+    self.inspectButton.backgroundColor = [UIColor colorWithRed:0.20 green:0.42 blue:0.30 alpha:1.0];
+    self.unsandboxButton.backgroundColor = [UIColor colorWithRed:0.55 green:0.32 blue:0.12 alpha:1.0];
+    self.restoreButton.backgroundColor = [UIColor colorWithWhite:0.20 alpha:1.0];
+
     self.statusLabel = [[UILabel alloc] init];
     self.statusLabel.text = @"Ready — one run per app launch";
     self.statusLabel.textColor = [UIColor colorWithWhite:0.70 alpha:1.0];
@@ -89,6 +102,14 @@ typedef int (*sword_read_kernel_fn)(uint64_t address, void *buffer, size_t size)
     buttonRow.spacing = 8;
     buttonRow.distribution = UIStackViewDistributionFillEqually;
 
+    UIStackView *postButtonRow = [[UIStackView alloc] initWithArrangedSubviews:
+                                  @[self.inspectButton, self.unsandboxButton,
+                                    self.restoreButton]];
+    postButtonRow.axis = UILayoutConstraintAxisHorizontal;
+    postButtonRow.spacing = 8;
+    postButtonRow.distribution = UIStackViewDistributionFillEqually;
+    [self setPostButtonsEnabled:NO];
+
     UIStackView *statusRow = [[UIStackView alloc] initWithArrangedSubviews:
                               @[self.activityIndicator, self.statusLabel]];
     statusRow.axis = UILayoutConstraintAxisHorizontal;
@@ -97,7 +118,7 @@ typedef int (*sword_read_kernel_fn)(uint64_t address, void *buffer, size_t size)
 
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:
                           @[titleLabel, subtitleLabel, self.exploitSelector,
-                            buttonRow, statusRow, self.logView]];
+                            buttonRow, postButtonRow, statusRow, self.logView]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 10;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -120,6 +141,17 @@ typedef int (*sword_read_kernel_fn)(uint64_t address, void *buffer, size_t size)
                      UIDevice.currentDevice.systemVersion]];
     [self appendLog:@"Select a module and press Run Exploit. Keep the device "
                      "connected to power; a failed race can reboot it.\n"];
+
+    NSError *varError = nil;
+    NSArray *varItems = [NSFileManager.defaultManager
+        contentsOfDirectoryAtPath:@"/var" error:&varError];
+    [self appendLog:[NSString stringWithFormat:
+        @"Startup: uid=%u gid=%u; /var %@\n",
+        getuid(), getgid(),
+        varItems ? [NSString stringWithFormat:@"readable (%lu entries)",
+                    (unsigned long)varItems.count]
+                 : [NSString stringWithFormat:@"denied (%@)",
+                    varError.localizedDescription ?: @"unknown error"]]];
 }
 
 - (UIButton *)buttonWithTitle:(NSString *)title action:(SEL)action
@@ -236,9 +268,10 @@ typedef int (*sword_read_kernel_fn)(uint64_t address, void *buffer, size_t size)
         dispatch_async(dispatch_get_main_queue(), ^{
             [self.activityIndicator stopAnimating];
             self.statusLabel.text = result == 0
-                ? @"KRW verification passed — relaunch to run again"
+                ? @"KRW verification passed — post actions available"
                 : [NSString stringWithFormat:@"Failed (%d) — see log", result];
             self.runButton.enabled = NO;
+            [self setPostButtonsEnabled:result == 0];
         });
     });
 }
@@ -269,6 +302,7 @@ typedef int (*sword_read_kernel_fn)(uint64_t address, void *buffer, size_t size)
         fprintf(stderr, "[sword] dlopen failed: %s\n", error ?: "unknown error");
         return 101;
     }
+    self.activeModuleHandle = handle;
 
     exploit_init_fn exploit_init = (exploit_init_fn)dlsym(handle, "sword_run_exploit");
     if (!exploit_init) {
@@ -311,6 +345,77 @@ typedef int (*sword_read_kernel_fn)(uint64_t address, void *buffer, size_t size)
 
     fprintf(stderr, "[sword] KRW verification succeeded\n");
     return 0;
+}
+
+- (void)setPostButtonsEnabled:(BOOL)enabled
+{
+    for (UIButton *button in @[self.inspectButton, self.unsandboxButton,
+                               self.restoreButton]) {
+        button.enabled = enabled;
+        button.alpha = enabled ? 1.0 : 0.4;
+    }
+}
+
+- (void)inspectTapped
+{
+    [self runPostActionNamed:@"Inspect self" symbol:"sword_post_inspect_self"];
+}
+
+- (void)unsandboxTapped
+{
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:
+        @"Self-only credential test"
+        message:@"This writes only this app's ucred and MAC label after KRW. "
+                 "On A12+ it is refused unless a target-specific PPL/SPTM "
+                 "backend is active. A bad offset or write can panic the "
+                 "device. Continue?"
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Run"
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(__unused UIAlertAction *action) {
+        [self runPostActionNamed:@"Unsandbox self"
+                          symbol:@"sword_post_unsandbox_self"];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)restoreTapped
+{
+    [self runPostActionNamed:@"Restore self" symbol:@"sword_post_restore_self"];
+}
+
+- (void)runPostActionNamed:(NSString *)name symbol:(const char *)symbol
+{
+    if (self.postBusy || !self.activeModuleHandle) {
+        return;
+    }
+    sword_post_report_fn action =
+        (sword_post_report_fn)dlsym(self.activeModuleHandle, symbol);
+    if (!action) {
+        [self appendLog:[NSString stringWithFormat:
+            @"[sword] post-KRW export %s not found\n", symbol]];
+        return;
+    }
+
+    self.postBusy = YES;
+    [self setPostButtonsEnabled:NO];
+    self.statusLabel.text = [NSString stringWithFormat:@"%@…", name];
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        char report[4096] = {0};
+        int result = action(report, sizeof(report));
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.postBusy = NO;
+            [self setPostButtonsEnabled:YES];
+            self.statusLabel.text = [NSString stringWithFormat:
+                @"%@ finished (%d)", name, result];
+            [self appendLog:[NSString stringWithFormat:
+                @"\n=== %@ (result %d) ===\n%s\n", name, result, report]];
+        });
+    });
 }
 
 - (void)copyTapped
