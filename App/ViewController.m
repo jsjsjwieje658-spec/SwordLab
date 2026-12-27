@@ -21,6 +21,7 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
 @property (nonatomic, strong) UIButton *runButton;
 @property (nonatomic, strong) UIButton *clipboardButton;
 @property (nonatomic, strong) UIButton *mapButton;
+@property (nonatomic, strong) UIButton *flagButton;
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UIActivityIndicatorView *activityIndicator;
 @property (nonatomic, strong) NSMutableString *pendingLog;
@@ -70,6 +71,15 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
     self.mapButton.alpha = 0.5;
     self.mapButton.backgroundColor = [UIColor colorWithWhite:0.16 alpha:1.0];
 
+    // Writes one kernel int at a time, then puts it back. Kept separate from the automatic
+    // sequence on purpose: it is the only elevation idea the measured write map leaves open,
+    // because every write into the credential and label zones is refused by the destination
+    // page while writes into kernel __DATA land.
+    self.flagButton = [self buttonWithTitle:@"MAC Flags" action:@selector(flagTapped)];
+    self.flagButton.enabled = NO;
+    self.flagButton.alpha = 0.5;
+    self.flagButton.backgroundColor = [UIColor colorWithWhite:0.20 alpha:1.0];
+
     UIButton *clearButton = [self buttonWithTitle:@"Clear" action:@selector(clearTapped)];
     clearButton.backgroundColor = [UIColor colorWithWhite:0.14 alpha:1.0];
 
@@ -97,7 +107,7 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
     self.logView.alwaysBounceVertical = YES;
 
     UIStackView *buttonRow = [[UIStackView alloc] initWithArrangedSubviews:
-                              @[self.runButton, self.mapButton,
+                              @[self.runButton, self.mapButton, self.flagButton,
                                  self.clipboardButton, clearButton]];
     buttonRow.axis = UILayoutConstraintAxisHorizontal;
     buttonRow.spacing = 8;
@@ -245,6 +255,32 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
     dispatch_resume(source);
 }
 
+- (void)flagTapped
+{
+    if (!self.activeModuleHandle || self.postBusy) {
+        return;
+    }
+    int (*runProtected)(int, char *, size_t) = (int (*)(int, char *, size_t))
+        dlsym(self.activeModuleHandle, "sword_post_run_protected");
+    if (!runProtected) {
+        [self appendLog:@"[sword] no post-KRW export in the loaded module\n"];
+        return;
+    }
+    self.postBusy = YES;
+    [self appendLog:@"\n=== MAC FLAG TEST (one int at a time) ===\n"];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        char report[24576] = {0};
+        int result = runProtected(SWORD_POST_ACTION_MACFLAG, report, sizeof(report));
+        NSString *text = [self stringFromReport:report capacity:sizeof(report)];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.postBusy = NO;
+            [self appendLog:text];
+            self.statusLabel.text = [NSString stringWithFormat:
+                @"MAC flag test finished (result %d)", result];
+        });
+    });
+}
+
 - (void)mapTapped
 {
     if (!self.activeModuleHandle || self.postBusy) {
@@ -334,6 +370,8 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
     dispatch_async(dispatch_get_main_queue(), ^{
         self.mapButton.enabled = YES;
         self.mapButton.alpha = 1.0;
+        self.flagButton.enabled = YES;
+        self.flagButton.alpha = 1.0;
     });
 
     // Say which escape revision is installed before anything runs: a panic log

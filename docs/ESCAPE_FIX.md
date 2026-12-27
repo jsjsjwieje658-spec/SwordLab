@@ -573,6 +573,119 @@ A log produced by DIAG will therefore answer the element-map question and not th
 the lines are missing because `g_self_proc` was 0 or `proc_found` false, that is itself the
 answer to a different question and the `socket=... proc=... proc_ro=...` header line says so.
 
+## macdata-16: kernel __DATA is writable, so the EFAULT is the destination page - not the transport
+
+The `linkedit-15` probe answered the question it was built to ask, identically on both exploits:
+
+```
+kimage: MH_MAGIC_64 cputype=0x100000c subtype=0 (CPU_TYPE_ARM64=0x100000c) ncmds=25
+        segments=18 segments_dropped=0
+  segment __LINKINFO  vm=0xfffffff021d84000 (+0x92c000) file=0x8a4000 size=0x44000
+  segment __LINKEDIT  vm=0xfffffff021dc8000 (+0x970000) file=0x8e8000 size=0x93180
+kimage: nsyms=5873 sym=0xfffffff021e178a8 strsize=182728 str=0xfffffff021e2e7b8
+kimage: symtab NOT MAPPED (entry 0 unreadable at 0xfffffff021e178a8)
+image write probe: 0xfffffff021cbbfe0 (kernel +0x863fe0) 0 -> 0x4b52574d41524b21 rc=0 errno=0,
+  read back 0x4b52574d41524b21 -> KERNEL IMAGE __DATA IS WRITABLE
+  restored to 0, read back 0 (clean)
+```
+
+The 48-slot array fixed the drop: 18 segments, `segments_dropped=0`, and `__LINKEDIT` is now
+recorded with the symtab inside it. **My address arithmetic was right all along** - `sym`
+`0xfffffff021e178a8` sits inside `__LINKEDIT` (`dc8000..e5b180`), and `str + strsize` ends at
+`0xfffffff021e5b120`, 0x60 bytes before the segment end, which is the kind of agreement that
+cannot come out of a wrong translation. The table was the whole bug, exactly as suspected.
+
+The read still fails, which makes the conclusion simple: **the running kernel does not map the
+kernelcache's `__LINKEDIT`.** Naming pointers therefore cannot be done from memory alone; it
+needs the cache file, which is why `macdata-16` spends a few lines finding out whether the app
+can open it at all.
+
+### The EFAULT question, closed
+
+This is the thing I refused to claim before reading the code. `Exploits/DarkSword/DarkSword.m`
+`early_kwritebuf_try` has exactly one address guard:
+
+```
+:572    if (where <= 0xfffff00000000000) { if (err) *err = ERANGE; return -1; }  // 34, never 14
+:591    setsockopt(controlSocket, IPPROTO_ICMPV6, ICMP6_FILTER, ...)  // plant the target kaddr
+            -> returns -4 with that call's errno
+:605    setsockopt(rwSocket, IPPROTO_ICMPV6, ICMP6_FILTER, tmpBuf, ...)  // the kernel's copy
+            -> returns -3 with that call's errno
+```
+
+`0xffffffdee71d3940` clears that guard, and the guard's own error is `ERANGE`, never `EFAULT`.
+So `errno=14` came from one of the two `setsockopt` calls. The log could not say which, which is a
+reporting gap rather than a conclusion, so `macdata-16` records the stage
+(`g_last_write_stage`, printed as `stage=-3 (kernel copy rejected: destination page)` versus
+`stage=-4 (plant rejected: transport)`); the plant writes into the inpcb slot the exploit already
+used 152 times for reads in the same run, so -3 is what is expected, and the next log proves it
+instead of leaving it to that argument.
+Combined with the same primitive writing `__DATA` and the socket/inpcb zones in the same run, the
+only remaining explanation is the destination page's permissions: the credential and MAC-label
+pages are mapped read-only to normal kernel code, which on T8015 is what PPL zone protection
+means. That is now an inference from four measurements rather than a guess from folklore.
+
+The corollary matters more than the diagnosis. Because the write is a store from kernel context,
+**hijacking a kernel function pointer would not reach those pages either** - any ordinary kernel
+code that stored there would take the same fault, and outside a `copyin` fixup it would panic
+instead of returning EFAULT. What is left is: code that runs inside the protected world (what
+Dopamine's `kcall(ksymbol(mac_label_set), ...)` at `kernel.c:220-229` is for), a write path that
+does not go through the kernel's virtual mapping at all, or a route that needs no protected page
+at all.
+
+The last one is what `macdata-16` tests. XNU gates each MAC enforcement point on a per-class
+enable int (`mac_<class>_label_enabled`) which lives in ordinary writable data. Clearing a flag
+makes the check return "allowed" without touching a protected object. Since the flags cannot be
+named without a symbol table, `macdata-16` identifies them by shape instead: a run of six or more
+adjacent 4-byte words equal to 1 inside `__DATA` is not a shape refcounts or pointers produce,
+because those flags come from one `mac_*.c` file each and link out as neighbours. The new
+`MAC Flags` button zeroes one word at a time, runs the same `/var` probe Dopamine uses, and
+writes the 1 straight back, so a wrong candidate is a skipped candidate.
+
+### `proc=0 proc_ro=0`, which cancels what I asked for last time
+
+Every header line in this log ends `proc=0 proc_ro=0`, and the ownership line says
+`proc chain = no`. So `g_self_proc` is never set, the `proc.svuid` / `proc.svgid` probes I asked
+to be read out of the log were never executed, and the fake-credential plan has an unmet
+prerequisite: on this device we do not know our own `proc` address at all. That is the first
+thing to fix before any `proc_ro.ucred` idea gets serious.
+
+### What this log re-establishes, and what the protosw dump now means
+
+* `ucred+0x00` = `0xffffffe0b3ebee60` (DarkSword) and `0xffffffe0b3ebfba0` (ClearSword), both in
+  the **writable socket zone**; `+0x08` = 0; `cr_ref` moved `0x35d -> 0x35c -> 0x35e` across three
+  reads in one boot. ClearSword's neighbour element at decimal `+0144` (= `+0x90`, so the stride
+  holds) shows the same field shapes including `+0168: 0x1f5000001f5`. The claim I walked back as
+  transcribed-from-notes is therefore confirmed by this boot's own numbers: ucred list members
+  point into memory this transport can write; only our own object is in the protected part.
+* Label slot 0 = `0xffffffe0b39d6930` in **both** processes, slot 2 = `0xffffffffffffffff` in
+  both, slot 1 per-process (`0xffffffdee7113e08` / `0xffffffdee7110028`) in the protected region.
+* With the slot offsets printed, the protosw dump reads as **one `struct protosw` of size 0xa8
+  plus the start of its neighbour**, not as an indeterminate chain: `+0x00` points to
+  `self+0xa8`, `+0x08` points to `self-0xa8`, `+0x18` points to **itself**, and `+0x10` points to
+  a shared object whose first words are `0x1e` and `0x7`. The next record repeats exactly the
+  same pattern at `+0xa8`, `+0xb0`, `+0xb8`, `+0xc0`. That is a registered-protocol list
+  (`pr_next` / `pr_prev` / a self or head pointer, `pr_domain`), so members of *our* protosw are
+  only offsets `0x00..0xa0`; anything past `+0xa8` belongs to the following protocol. My earlier
+  note that "0x84bc20 being a protosw is doubtful" is answered: 0xa8 is the record size, which is
+  why the shapes repeat.
+* Inside our own record: entries at `+0x28` (the confirmed `pr_input`), `+0x30`, `+0x50`, `+0x70`,
+  `+0x98`, `+0xa0`; a non-entry at `+0x38`; the `so->so_cred->cr_uid` code at `+0x40`; and NULL at
+  `+0x58`, `+0x60`, `+0x68`, `+0x78`, `+0x80`, `+0x90`, `+0xd8`, `+0xe0`, `+0xe8`, `+0xf8` - the
+  unimplemented members a raw-protocol `protosw` really would leave empty.
+
+## What macdata-16 prints that is new
+
+`kimage_boundary_map()` reads the first and last word of every recorded segment, so the log names
+the mapped/unmapped boundary instead of inferring it from one symtab failure;
+`find_flag_runs()` reports the candidate runs and writes nothing; `kernelcache_file_probe()` tries
+`opendir("/System/Library/KernelCollections")` and `open()` on three cache paths, logging only
+size and the first four bytes, which is what decides whether a symbol table can be obtained at all
+(IM4P means an lzss-compressed payload to decode; raw Mach-O means the symtab can be parsed where
+it lies, and `ksymbol = slide + n_value`, the formula in Dopamine's `info.h:705-708`, which this
+device's own numbers support: `kernel_base 0xfffffff021458000 - slide 0x1a454000 =
+0xfffffff007004000` = the `staticBase` our offset table carries).
+
 ## ksym-14: the classifier in protosw-13b was wrong, and four kernel functions were reported as data
 
 The `protosw-13b` log from the device reads:

@@ -41,6 +41,7 @@ int sword_post_map_self(char *report, size_t report_size);
 // Report which kernel address classes accept a 32-byte write, and map the zone
 // element that holds the label pointer. Value-preserving only.
 int sword_post_diagnose_self(char *report, size_t report_size);
+int sword_post_mac_flag_test_self(char *report, size_t report_size);
 
 // Run one post-KRW action behind the same abort-to-error boundary used by the
 // exploit. A socket-transport failure must not terminate the app.
@@ -52,6 +53,11 @@ enum {
     SWORD_POST_ACTION_MAP = 5,
     // Read geometry + write-class diagnostics; writes nothing but what it reads.
     SWORD_POST_ACTION_DIAG = 6,
+    // Zero one MAC per-class enable int in writable kernel data at a time, probe /var, and
+    // write it back. This is the only elevation idea the measured write map leaves open, and
+    // unlike the credential writes it targets memory proven writable - so it is deliberately
+    // behind its own button rather than part of the automatic sequence.
+    SWORD_POST_ACTION_MACFLAG = 7,
 };
 int sword_post_run_protected(int action, char *report, size_t report_size);
 
