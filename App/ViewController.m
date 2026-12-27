@@ -22,6 +22,7 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
 @property (nonatomic, strong) UIButton *clipboardButton;
 @property (nonatomic, strong) UIButton *mapButton;
 @property (nonatomic, strong) UIButton *flagButton;
+@property (nonatomic, strong) UIButton *slot0Button;
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UIActivityIndicatorView *activityIndicator;
 @property (nonatomic, strong) NSMutableString *pendingLog;
@@ -80,6 +81,14 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
     self.flagButton.alpha = 0.5;
     self.flagButton.backgroundColor = [UIColor colorWithWhite:0.20 alpha:1.0];
 
+    // Follows mac_label slot 0, which the zone map says points outside the read-only region,
+    // and measures that object with a write it immediately reverses. Separate button because
+    // following a pointer is the step this project has been panicked for before.
+    self.slot0Button = [self buttonWithTitle:@"Slot 0" action:@selector(slot0Tapped)];
+    self.slot0Button.enabled = NO;
+    self.slot0Button.alpha = 0.5;
+    self.slot0Button.backgroundColor = [UIColor colorWithWhite:0.24 alpha:1.0];
+
     UIButton *clearButton = [self buttonWithTitle:@"Clear" action:@selector(clearTapped)];
     clearButton.backgroundColor = [UIColor colorWithWhite:0.14 alpha:1.0];
 
@@ -107,7 +116,7 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
     self.logView.alwaysBounceVertical = YES;
 
     UIStackView *buttonRow = [[UIStackView alloc] initWithArrangedSubviews:
-                              @[self.runButton, self.mapButton, self.flagButton,
+                              @[self.runButton, self.mapButton, self.flagButton, self.slot0Button,
                                  self.clipboardButton, clearButton]];
     buttonRow.axis = UILayoutConstraintAxisHorizontal;
     buttonRow.spacing = 8;
@@ -281,6 +290,32 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
     });
 }
 
+- (void)slot0Tapped
+{
+    if (!self.activeModuleHandle || self.postBusy) {
+        return;
+    }
+    int (*runProtected)(int, char *, size_t) = (int (*)(int, char *, size_t))
+        dlsym(self.activeModuleHandle, "sword_post_run_protected");
+    if (!runProtected) {
+        [self appendLog:@"[sword] no post-KRW export in the loaded module\n"];
+        return;
+    }
+    self.postBusy = YES;
+    [self appendLog:@"\n=== LABEL SLOT 0 TARGET ===\n"];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        char report[24576] = {0};
+        int result = runProtected(SWORD_POST_ACTION_SLOT0, report, sizeof(report));
+        NSString *text = [self stringFromReport:report capacity:sizeof(report)];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.postBusy = NO;
+            [self appendLog:text];
+            self.statusLabel.text = [NSString stringWithFormat:
+                @"Slot 0 probe finished (result %d)", result];
+        });
+    });
+}
+
 - (void)mapTapped
 {
     if (!self.activeModuleHandle || self.postBusy) {
@@ -372,6 +407,8 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
         self.mapButton.alpha = 1.0;
         self.flagButton.enabled = YES;
         self.flagButton.alpha = 1.0;
+        self.slot0Button.enabled = YES;
+        self.slot0Button.alpha = 1.0;
     });
 
     // Say which escape revision is installed before anything runs: a panic log

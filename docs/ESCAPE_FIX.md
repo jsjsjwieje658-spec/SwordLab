@@ -1119,3 +1119,129 @@ race or a bad read. The correct window for the slot at `cred+0x88` is therefore
 Everything above operates on the calling process's own credential and files. It
 does not patch another process, touch launchd, install hooks, modify system
 files, or persist anything. No arbitrary-pid entry point exists.
+
+## zone-17: the new probe rebooted the device, and the panic report answers two questions at once
+
+`panic-full-2026-12-27-200854.000.ips` is ours. Matched the same way as the earlier five, by
+`LC_UUID` inside `binaryImages`: app `C2ED8AE5-95D0-3F28-B332-4BF035D6DB11` and DarkSword
+`C758BB12-6DA9-3DE5-A0F6-58421D146F4D` are both the run-35 `macdata-16` binaries, and the report
+says `Panicked task 0xffffffe199635f88: ... pid 2898: SwordLab`.
+
+```
+panic(cpu 4 caller 0xfffffff021c82c50): Unexpected fault in kernel static region
+ at pc 0xfffffff02161cd44, lr 0xfffffff02175ecb4
+   x0: 0xfffffff021d84000  x1: 0x000000016fcac548  x2: 0x0000000000000010
+   esr: 0x96000007   far: 0xfffffff021d84000
+```
+
+`far` is exactly the first word of `__LINKINFO` from the segment table, `x1` is a user stack
+address and `esr` 0x96000007 is a *read* with a level 3 translation fault. `tools/panic-build-id.py`
+resolves the frames against the delivered IPA, so this is not an inference:
+
+```
+$ python3 tools/panic-build-id.py panic-full-2026-12-27-200854.000.ips.txt SwordLab-unsigned.ipa
+   image[294] C2ED8AE5-... -> SwordLab.app/SwordLab
+   image[296] C758BB12-... -> SwordLab.app/Frameworks/DarkSword.framework/DarkSword
+   thread 86430 call chain (outer -> inner):
+     sword_post_run_protected+0x178
+     sword_post_diagnose_self+0x118
+     test_write_class+0x9f4
+     dump_protosw+0xcc
+     kimage_boundary_map+0xd4        <- my new reachability probe
+     image_read+0x88
+     sword_kread_bounded+0x114
+     kreadbuf+0x48
+     darksword_kreadbuf+0x8c
+```
+
+`kimage_boundary_map` read the first and last word of every recorded segment to find the mapped
+boundary by experiment, and the experiment was the crash.
+
+That falsifies the comment sitting in `image_read`, which claimed an unmapped image address
+"fails this read rather than faulting". It does not. A fault while the kernel is copying to user
+memory is converted to EFAULT - that is what the credential and label writes produce, and why
+they seemed harmless - but a fault inside the *static kernel map* has no fixup and goes straight
+to the panic handler. So reads of image memory are strictly more dangerous than reads of zone
+memory, and the only safe filter is the header's own `initprot`.
+
+### The fix, and the free answer
+
+`zone-17` parses `initprot`, `maxprot` and `flags` from `segment_command_64` (at +64, +68, +72),
+gates `image_read` on the read bit, refuses any address not inside a recorded segment, and keeps
+experimental reads to `__TEXT`, `__TEXT_EXEC` and `__DATA` - the three names five boots have
+already demonstrated. The reachability section became a permissions section, and it answers the
+question the `macdata-16` probe died on without touching the device: a segment whose `initprot`
+lacks `VM_PROT_READ` is not mapped, which is exactly why `symtab` was unreadable.
+
+Ordering is the other lesson. `macdata-16` ran the image write probe, then the boundary map - so
+the panic hit before the flag scan and the kernelcache-file probe printed a single line, and a
+reboot bought nothing. In `zone-17` the read-only, safe work comes first and the write probes last.
+
+### The zone map in the same report explains the entire write map
+
+```
+  . VM    : 0xffffffddb3efc000 - 0xffffffde9a560000
+  . RO    : 0xffffffde9a560000 - 0xffffffdee722c000      <- read-only zones
+  . GEN0  : 0xffffffdee722c000 - 0xffffffdfcd890000
+  . GEN1  : 0xffffffdfcd890000 - 0xffffffe0b3ef4000
+  . GEN2  : 0xffffffe0b3ef4000 - 0xffffffe19a55c000
+  . GEN3  : 0xffffffe19a55c000 - 0xffffffe280bc4000
+  . DATA  : 0xffffffe280bc4000 - 0xffffffe3b3efc000
+```
+
+XNU marks some zones read-only after boot. Laying every object this project has write-tested
+against that boundary gives a rule with **no exceptions in four boots**:
+
+| object | address | region | measured store result |
+|---|---|---|---|
+| ucred (Dark) | `0xffffffdee71d3940` | RO | EFAULT |
+| mac_label (Dark) | `0xffffffdee7214be0` | RO | EFAULT, all three slots |
+| ucred (Clear) | `0xffffffdee71ea500` | RO | EFAULT |
+| mac_label (Clear) | `0xffffffdee7210480` | RO | EFAULT, all three slots |
+| socket (Dark) | `0xffffffe0b8d2ca18` | GEN2 | landed, `4099 -> 4100`, restored |
+| socket (Clear) | `0xffffffe0ba09c2e8` | GEN2 | landed, `4099 -> 4100`, restored |
+| inpcb (Dark) | `0xffffffdfcc78c958` | GEN0 | plant accepted |
+| inpcb (Clear) | `0xffffffdfcb020958` | GEN0 | plant accepted |
+| `ucred+0x00` neighbour | `0xffffffe0b3ebee60` | GEN1 | (value) |
+| label slot 0 target | `0xffffffe0b39d6930` | GEN1 | (value, same in both processes) |
+
+It also corrects a rule of thumb I have been using: "addresses starting `0xffffffde` refuse" is
+wrong in detail. The RO region *begins* at `0xffffffde9a560000`, and this device's `proc` in an
+earlier boot was `0xffffffde1a538780`, which is in VM - same prefix, different region. So the
+predicate is the region, not the prefix, and `zone-17` prints it as one (`ucred=... [RO (stores
+fault)]`, `socket=... [GEN2 (stores land)]`) so a log line states a prediction instead of a
+coincidence.
+
+### The lead this opens, and why it is behind a button
+
+The label *object* is in RO, but `label+0x08` - slot 0, the very slot Dopamine's arm64 path writes
+- points at `0xffffffe0b39d6930`, in **GEN1**, a region this transport has been measured able to
+store into, and the value is identical in both processes' labels. If the sandbox's per-policy
+state lives behind that pointer rather than inside the label object, the whole
+"protected-page" problem dissolves: nothing protected has to be written.
+
+That is worth measuring and worth measuring carefully, so it is its own action
+(`SWORD_POST_ACTION_SLOT0`, the `Slot 0` button) instead of part of the diagnostic: it refuses to
+follow the pointer at all if the value turns out to be inside RO or outside the zone map, reads one
+bounded 32-byte window if not, and then applies the value-changing write / readback / restore test
+that settled the socket zone.
+
+### One more thing the panic says, and one defect it exposed
+
+The backtrace frames include `0xfffffff021a98378` (= kernel `+0x640378`) and `0xfffffff021a8e60c`
+(= `+0x63660c`) as return addresses on the path that panicked - the same two function families the
+socket dumps hold at `+0x240/+0x248/+0x250/+0x258` and `+0x260/+0x270`. So those slots are tied to
+live call frames in the socket layer, not to arbitrary text; which member they are is still a
+question for a symbol table. The report's `Kernel slide: 0x000000001a454000` and
+`Kernel text base: 0xfffffff021458000` independently match what both exploits reported, which is a
+third confirmation the base is right.
+
+The defect: 22 format strings in the functions added through a quoted heredoc carried a doubled
+backslash (`"...\n"` in the source), so those log lines would have printed a literal backslash-n
+and run together into one long line - including the flag scan output I was waiting on. Normalised,
+and verified: none of the three binaries contains a single string with a literal backslash-n any
+more.
+
+The tool itself had a bug in the same pass: an argument that was neither an existing
+directory nor an existing file was treated as a panic report and raised FileNotFoundError *after* the
+first report had printed. It now ignores unrecognised flags and missing paths.

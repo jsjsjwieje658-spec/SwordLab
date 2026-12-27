@@ -122,7 +122,16 @@ def main(argv):
         return 2
     panics, candidates = [], []
     for arg in argv[1:]:
+        if arg.startswith('-'):
+            # No flags are defined; treat an unrecognised option as a mistake in the
+            # invocation rather than as a panic file, which used to raise FileNotFoundError
+            # after the report for the first file had already printed.
+            print(f"ignoring unsupported argument {arg!r}")
+            continue
         path = Path(arg)
+        if not path.exists():
+            print(f"ignoring nonexistent path {arg!r}")
+            continue
         if path.is_dir() or zipfile.is_zipfile(path):
             candidates.append(path)
         else:

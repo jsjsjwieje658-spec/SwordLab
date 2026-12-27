@@ -42,6 +42,7 @@ int sword_post_map_self(char *report, size_t report_size);
 // element that holds the label pointer. Value-preserving only.
 int sword_post_diagnose_self(char *report, size_t report_size);
 int sword_post_mac_flag_test_self(char *report, size_t report_size);
+int sword_post_label_slot0_self(char *report, size_t report_size);
 
 // Run one post-KRW action behind the same abort-to-error boundary used by the
 // exploit. A socket-transport failure must not terminate the app.
@@ -58,6 +59,10 @@ enum {
     // unlike the credential writes it targets memory proven writable - so it is deliberately
     // behind its own button rather than part of the automatic sequence.
     SWORD_POST_ACTION_MACFLAG = 7,
+    // Follow mac_label slot 0 (which points outside the read-only zone region) and measure that
+    // object's writability with a value-changing write and an immediate restore. Explicit action
+    // rather than part of DIAG because following a pointer is the step that has cost panics.
+    SWORD_POST_ACTION_SLOT0 = 8,
 };
 int sword_post_run_protected(int action, char *report, size_t report_size);
 
