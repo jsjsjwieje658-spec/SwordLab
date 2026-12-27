@@ -21,6 +21,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Host-test read-only translation probe
+        run: |
+          clang -std=c11 -Wall -Wextra -Werror -pedantic -ISupport \
+            Tests/test_sword_translation.c Support/SwordTranslation.c \
+            -o /tmp/test_sword_translation
+          /tmp/test_sword_translation
+
       - name: Select latest stable Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:

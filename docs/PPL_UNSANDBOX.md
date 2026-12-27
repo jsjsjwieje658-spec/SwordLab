@@ -29,28 +29,34 @@ Consequently:
 ## What the app implements now
 
 The frameworks publish their own KRW socket address. After KRW verification,
-the one-button UI automatically performs read-only discovery and verification:
+the one-button UI automatically performs read-only discovery and diagnostics:
 
 1. Find `so_cred` on the socket owned by this process. The offset is derived
    from the already versioned `so_usecount` offset (for iOS 16 it is `0x1e0`;
    `so_last_pid` is a separate field at `0x20c`, not the upper half of the
    credential pointer). A bounded scan is available for unexpected layouts.
 2. Require the candidate credential's uid/ruid/svuid/gid/rgid/svgid and MAC
-   label to match the calling process.
-3. Read the sandbox label slot without modifying it.
-4. Report UID/GID, `/var` listing, and a `/var/tmp` create/write probe. The
-   write probe only writes a temporary file when the OS permits it; it is not
-   a kernel write.
-5. Print a verdict: still sandboxed, root+unsandbox indicated, or partial /
-   unexpected. A missing label read never counts as success.
+   label pointer to match the calling process, and snapshot the credential for
+   readback comparison.
+3. Report UID/GID and whether `/var` is readable. The automatic flow does not
+   run the separate verifier's `/var/tmp` create/write probe.
+4. Only for iPhone10,5 arm64, Darwin 22.6.0, build 20H392 (iOS 16.7.16), run
+   the bounded read-only translation probe. It validates the pmap and direct
+   map, walks page tables, checks mapping/page bounds, and compares original
+   and alias readback without issuing a write.
+5. Report the probe result without claiming an escape. Credential/label writes
+   remain outside the automatic flow until all write-safety prerequisites are
+   proven.
 
 All post-KRW actions go through `sword_post_run_protected`. If DarkSword's
 socket transport hits its fatal `setsockopt` path, the protected runner returns
 an error and the app remains alive instead of exiting.
 
-The low-level credential/label write path is **disabled** in this build. A
-previous build exposed only a manual helper, but a panic log showed that its
-label-slot access was not transport-safe. The automatic flow is read-only.
+The low-level credential/label write path is **not invoked by the automatic
+UI** in this build. A previous build exposed a manual helper, but a panic log
+showed that its label-slot access was not transport-safe. The automatic flow is
+read-only; any future manual write attempt remains gated on the translation,
+alias, readback, and read-only-zone requirements above.
 
 ### Why the first kernel label check panicked
 

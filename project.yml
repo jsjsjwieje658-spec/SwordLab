@@ -50,6 +50,7 @@ targets:
     sources:
       - path: Exploits/DarkSword/DarkSword.m
       - path: Support/SwordSupport.c
+      - path: Support/SwordTranslation.c
       - path: Support/SwordBacktrace.c
     settings:
       base:
@@ -91,6 +92,7 @@ targets:
       - path: Exploits/ClearSword/exploit/surface.c
       - path: Exploits/ClearSword/exploit/utils.c
       - path: Support/SwordSupport.c
+      - path: Support/SwordTranslation.c
       - path: Support/SwordBacktrace.c
     settings:
       base:

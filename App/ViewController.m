@@ -123,8 +123,8 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
     [self appendLog:[NSString stringWithFormat:@"System: %@ %@\n",
                      UIDevice.currentDevice.systemName,
                      UIDevice.currentDevice.systemVersion]];
-    [self appendLog:@"Press Run Exploit. After KRW verification, read-only "
-                     "sandbox checks run automatically.\n"];
+    [self appendLog:@"Press Run Exploit. After KRW verification, only read-only "
+                     "inspection runs; automatic credential and label writes stay disabled.\n"];
 
     NSError *varError = nil;
     NSArray *varItems = [NSFileManager.defaultManager
@@ -251,7 +251,7 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
         int result = [self runExploitNamed:moduleName];
         dispatch_async(dispatch_get_main_queue(), ^{
             if (result == 0) {
-                self.statusLabel.text = @"KRW verified — escaping sandbox…";
+                self.statusLabel.text = @"KRW verified — read-only inspection…";
                 [self runAutomaticPostChecks];
             }
             else {
@@ -370,56 +370,34 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
 
     self.postBusy = YES;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        // Attempt the self-only escape (root + unsandbox) first, then verify
-        // the resulting state. Both run behind the same abort-to-error shim.
-        char escapeReport[8192] = {0};
-        int escResult = runProtected(SWORD_POST_ACTION_UNSANDBOX,
-                                     escapeReport, sizeof(escapeReport));
-        char verifyReport[8192] = {0};
-        int verifyResult = runProtected(SWORD_POST_ACTION_VERIFY,
-                                        verifyReport, sizeof(verifyReport));
-
-        NSString *escapeText = [self stringFromReport:escapeReport
-                                             capacity:sizeof(escapeReport)];
-        NSString *verifyText = [self stringFromReport:verifyReport
-                                             capacity:sizeof(verifyReport)];
+        // Read-only diagnostics only. Do not call UNSANDBOX or VERIFY here:
+        // VERIFY also creates a /var/tmp file, and credential/label writes stay
+        // disabled until translation and alias safety are proven separately.
+        char inspectReport[8192] = {0};
+        int inspectResult = runProtected(SWORD_POST_ACTION_INSPECT,
+                                         inspectReport, sizeof(inspectReport));
+        NSString *inspectText = [self stringFromReport:inspectReport
+                                             capacity:sizeof(inspectReport)];
         dispatch_async(dispatch_get_main_queue(), ^{
             self.postBusy = NO;
             [self.activityIndicator stopAnimating];
 
-            const int userEscapeBits = SWORD_VERIFY_ROOT_IDS |
-                                       SWORD_VERIFY_VAR_READ |
-                                       SWORD_VERIFY_VAR_WRITE;
-            if (escResult == -1000) {
+            if (inspectResult == -1000) {
                 self.statusLabel.text =
-                    @"Escape transport failed — app stayed alive";
+                    @"KRW OK — inspection transport failed; app stayed alive";
             }
-            else if (verifyResult == -1000) {
-                self.statusLabel.text =
-                    @"Verify transport failed — app stayed alive";
-            }
-            else if (escResult < 0) {
+            else if (inspectResult < 0) {
                 self.statusLabel.text = [NSString stringWithFormat:
-                    @"Escape skipped/denied (%d) — see log", escResult];
-            }
-            else if ((verifyResult & userEscapeBits) == userEscapeBits) {
-                self.statusLabel.text = (verifyResult & SWORD_VERIFY_LABEL_CLEAR)
-                    ? @"Root + unsandbox succeeded"
-                    : @"Root + filesystem access; label not confirmed";
-            }
-            else if ((verifyResult & userEscapeBits) == 0) {
-                self.statusLabel.text = @"KRW OK — still sandboxed";
+                    @"KRW OK — inspection incomplete (%d)", inspectResult];
             }
             else {
-                self.statusLabel.text = @"KRW OK — partial/unexpected state";
+                self.statusLabel.text = @"KRW OK — read-only inspection complete";
             }
 
             [self appendLog:[NSString stringWithFormat:
-                @"\n=== Self-only escape attempt (result %d) ===\n%@\n",
-                escResult, escapeText]];
-            [self appendLog:[NSString stringWithFormat:
-                @"\n=== Automatic post-KRW verification (result %d) ===\n%@\n",
-                verifyResult, verifyText]];
+                @"\n=== Read-only post-KRW inspection (result %d) ===\n%@\n",
+                inspectResult, inspectText]];
+            [self appendLog:@"No credential or MAC-label write was attempted.\n"];
         });
     });
 }
