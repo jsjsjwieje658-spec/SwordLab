@@ -38,10 +38,14 @@ filesystem probe; there are no extra buttons to press.
   test path.
 - The IPA produced by CI is intentionally **unsigned**. It must be signed with
   suitable entitlements before installation.
-- PPL/SPTM is not bypassed by this build, and it does not need to be for the
-  escape: `ucred`, `proc`, `proc_ro` and the MAC-label zones are ordinary kernel
-  zone memory, which is why Dopamine's own `elevatePrivileges` writes them with
-  plain kernel writes before any bypass is loaded. A PPL/SPTM backend is still
+- PPL/SPTM is not bypassed by this build. Whether the escape needs one is
+  **measured per device, not assumed**: those zones are ordinary kernel zone
+  memory, which is why Dopamine's own `elevatePrivileges` writes them with plain
+  kernel writes before any bypass is loaded, but on the A11 / iOS 16.7.16 test
+  device every copy this transport issued into the `cred` and `mac_label` zones
+  came back `EFAULT` while stores into the `socket` and `inpcb` zones succeeded -
+  so on that device a copy-based elevation does not work and the claim "does not
+  need to be" is unproven. A PPL/SPTM backend is still
   required for the stages *after* elevation (patching executable memory, task
   port conversion, full platformization), and `sword_post_unsandbox_self()`
   reports honestly when `csops` does not confirm `CS_PLATFORM_BINARY`.

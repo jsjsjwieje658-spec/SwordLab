@@ -1034,8 +1034,11 @@ int sword_post_get_caps(sword_post_caps_t *caps)
     if (g_target_is_arm64e == 1) {
         snprintf(caps->reason, sizeof(caps->reason),
                  "arm64e target: ucred/proc/proc_ro/MAC-label zones are "
-                 "ordinary kernel memory, so self credential writes need no PPL "
-                 "bypass; pointer auth uses pointer_mask=%#llx. Every write is "
+                 "ordinary kernel memory and are not PPL-protected, so a plain "
+                 "write is the intended route; pointer auth uses "
+                 "pointer_mask=%#llx. Whether THIS transport's copies are "
+                 "accepted there has not been measured on an arm64e device - on "
+                 "arm64 they were refused with EFAULT - and every write is "
                  "verified by readback before it is kept.",
                  (unsigned long long)kconstant(pointer_mask));
     } else {
@@ -1586,7 +1589,7 @@ static int have_current_cs_platform_binary(void)
 // Bumped whenever the escape logic changes, and printed at the top of every
 // post-KRW report and into the on-disk escape log. A panic log alone cannot say
 // which build produced it; this string can.
-#define SWORDLAB_ESCAPE_BUILD "protosw-13"
+#define SWORDLAB_ESCAPE_BUILD "protosw-13b"
 
 // Which revision of the escape logic this binary contains. Printed at the head of
 // every report and shown by the app as soon as a module is loaded, because a

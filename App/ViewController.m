@@ -132,11 +132,13 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
     [self appendLog:[NSString stringWithFormat:@"System: %@ %@\n",
                      UIDevice.currentDevice.systemName,
                      UIDevice.currentDevice.systemVersion]];
-    [self appendLog:@"Press Run Exploit. After KRW verification the app runs a read-only "
-             @"diagnostic (object maps plus value-changing writes that are put straight "
-             @"back), then attempts the real credential and MAC-label writes; every write "
-             @"is verified by readback and reverted if it does not help. Startup state "
-             @"below is before any of that."];
+    [self appendLog:@"Press Run Exploit. After KRW verification the app measures the "
+             @"transport, then attempts the real credential and MAC-label writes; every "
+             @"write is verified by readback and reverted. Measured on this device: stores "
+             @"land in the socket and inpcb zones (4099 -> 4100 was written, read back and "
+             @"restored), while copies into the credential and MAC-label zones return "
+             @"EFAULT even though reads from them work. Startup state below is before any "
+             @"of that."];
 
     NSError *varError = nil;
     NSArray *varItems = [NSFileManager.defaultManager
