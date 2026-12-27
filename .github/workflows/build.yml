@@ -49,6 +49,14 @@ jobs:
             -o /tmp/test_sword_offsets
           /tmp/test_sword_offsets
 
+      - name: Host tests (ARM64 word classifier)
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then CC=$(command -v clang || command -v gcc); else CC=gcc; fi
+          "$CC" -std=c11 -Wall -Wextra -Werror -pedantic -ISupport \
+            Tests/test_sword_arm64.c Support/SwordArm64.c \
+            -o /tmp/test_sword_arm64
+          /tmp/test_sword_arm64
+
       - name: Cache Theos, iOS toolchain and SDK
         uses: actions/cache@v4
         with:

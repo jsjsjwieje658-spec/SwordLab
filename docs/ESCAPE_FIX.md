@@ -426,6 +426,76 @@ quite possibly shared with other processes, and writing `cr_uid = 0` into it mak
 `jbdomain_root.c` swaps the *pointer* (`proc_ucred_update(proc, ucred)`) and then
 clears a label slot, rather than editing ids in place.
 
+## ksym-14: the classifier in protosw-13b was wrong, and four kernel functions were reported as data
+
+The `protosw-13b` log from the device reads:
+
+```
+--- struct protosw at 0xfffffff021ca3c20 (so_proto, kernel +0x84bc20) ---
+  pr_input(+0x28) = 0xfffffff0219791c4 -> kernel +0x5211c4
+  pr_field 0xfffffff0219791c4 (kernel +0x5211c4) word=0xd10343ff   <- data, not code
+  pr_field 0xfffffff02199f0c8 (kernel +0x5470c8) word=0xd100c3ff   <- data, not code
+  pr_field 0xfffffff02197d1d0 (kernel +0x5251d0) word=0xf940f008   <- data, not code
+  pr_field 0xfffffff021977df8 (kernel +0x51fdf8) word=0xd10103ff   <- data, not code
+  pr_field 0xfffffff02190ea48 (kernel +0x4b6a48) word=0xd10143ff   <- data, not code
+```
+
+Every one of those "data, not code" labels is false. Decoded with the Theos `llvm-mc`,
+each encoding round-tripped back to the same word:
+
+| word | instruction | meaning |
+| --- | --- | --- |
+| `0xd10343ff` | `sub sp, sp, #208` | stack frame: a routine entry |
+| `0xd100c3ff` | `sub sp, sp, #48` | routine entry |
+| `0xd10103ff` | `sub sp, sp, #64` | routine entry |
+| `0xd10143ff` | `sub sp, sp, #80` | routine entry |
+| `0xf940f008` | `ldr x8, [x0, #480]` | a routine whose first act is to read `[x0 + 0x1e0]` - which is `socket.cred`, the offset confirmed by live values on this device |
+
+The cause was a field mask: the test for `sub sp, sp, #imm` was
+`(insn & 0xff0003e0) == 0xd1000000`, which demands `Rn == 0`, but in that instruction `Rn`
+is `sp`, i.e. 31, so it matched nothing. The classifier therefore never fired, and the log
+told me the protosw contained no code - the exact conclusion I needed it not to reach. I
+had also asserted the same thing in the report text before seeing the data, so the bug
+confirmed my own assumption rather than challenging it.
+
+Fix: the classifier moved out to `Support/SwordArm64.{h,c}` with masks derived from
+assembler output, and `Tests/test_sword_arm64.c` (45 checks, wired into CI) asserts both
+directions for every class - the positive samples match, and no other assembled sample
+matches - plus the exact words from this device log. Four classes are entry hints, and
+`ldr/str through x0` is deliberately *not* one, because it is equally common mid-function.
+
+Two other findings from the same log:
+
+* The write map reproduced exactly on a third boot with different addresses: socket zone
+  store landed and was restored (`4099 -> 4100 -> 4099`), inpcb store accepted, and all
+  three MAC label slots plus every credential field returned `errno=14`. `6 of 6 still hold
+  the backed-up value, so nothing was ever modified` confirms the restore message is now
+  honest about a state the previous build could only imply.
+* `socket+0x240..0x278` point into kernel image memory in a tight 105 KB band
+  (`+0x636524`, `+0x640378`, `+0x6508f8`, `+0x650934`), and their first words include
+  `cbz x22, ...` and `ldr x8, [sp, #40]` - forms that cannot be a function entry, because
+  `x22` is not set and the frame does not exist yet. So these are pointers *into the middle*
+  of things, not call targets. They are still unexplained, and this build will name them
+  instead of guessing.
+
+Because guessing is what went wrong here, `ksym-14` stops classifying by instruction shape
+alone and reads the truth: `kimage_parse()` maps the kernelcache Mach-O at `kernel_base`
+(it is already proven readable, that is where the `0xfeedfacf` magic came from), walks the
+load commands, translates `LC_SYMTAB`'s file offsets through the containing segment, and
+then names every pointer the scan finds by nearest preceding symbol. Nothing is assumed:
+
+* if `__LINKEDIT` is not mapped next to the rest of the image, entry 0 reads as garbage and
+  the report says `symtab NOT MAPPED` and stops naming;
+* binary search is only used if a sample of 32 entries shows `n_value` increasing with
+  index, and the report states `ordered by address: yes/no` - an unordered table searched
+  as if ordered would return a confident wrong name, which is the failure mode that produced
+  this turn's correction;
+* each name is printed with its distance (`= symbol+0x1a4`), so a nearest match that is
+  really some unnamed local stays visible.
+
+That turns the next decision - whether to overwrite `pr_close` in the real protosw or build
+a fake one in writable socket memory - into a question the log answers by name.
+
 ## Two claims of mine that were not true, found by checking the shipped binary
 
 I reported in the previous two turns that the UI line and the "no PPL" claim had been
