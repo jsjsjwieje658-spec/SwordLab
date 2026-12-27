@@ -426,6 +426,111 @@ quite possibly shared with other processes, and writing `cr_uid = 0` into it mak
 `jbdomain_root.c` swaps the *pointer* (`proc_ucred_update(proc, ucred)`) and then
 clears a label slot, rather than editing ids in place.
 
+## writemap-12: the transport's stores are proven real, and the credential zones still refuse them
+
+The measurement `geomprobe-9` could not make is now in the log, twice, on both exploits:
+
+```
+socket zone, 0xffffffe0b8f1c514: 4099 -> 4100 rc=0 errno=0 (none), read back 4100 -> STORE LANDED, zone writable
+  restored to 4099, read back 4099
+pcb zone control, 0xffffffdfcc4bc958 <- marker 0x4b52574d41524b21: rc=0 errno=0 (none)
+cred zone attempt 1: write 0xffffffdee71da538 = 0x41424344 rc=-1 errno=14 (Bad address), read back 0
+cred zone attempt 2: ... errno=14 ... attempt 3: ... errno=14
+fd check: rwSocket(7) SO_TYPE=2 errno=0, controlSocket(6) SO_TYPE=2 errno=0 -> both are live SOCK_RAW sockets
+```
+
+That closes the question `geomprobe-9` left open. A value was changed (`4099 -> 4100`),
+read back as changed, put back, and read back as put back. **The icmp6 transport does
+write kernel memory.** Whatever is wrong with the escape is not a broken write primitive.
+
+And with the corrected label reporting, the label failures are now the kernel's, not my
+bounds check:
+
+```
+attempting MAC label slot 0 = 0xffffffffffffffff at 0xffffffdee7216f08 (window [0xffffffdee7216f00, 0xffffffdee7216f20))
+  slot 0 current value 0xffffffe0b39d2c00
+MAC label slot 0 write refused at 0xffffffdee7216f00: errno=14 (Bad address)
+  slot 1 current value 0xffffffdee7110f10        -> refused, errno=14
+  slot 2 current value 0xffffffffffffffff        -> refused, errno=14
+```
+
+So the complete write map on this device, measured rather than assumed:
+
+| region | example | read | our copy-write |
+| --- | --- | --- | --- |
+| `0xffffffdf…` inpcb | `0xffffffdfcc4bc800` | yes | **yes** (`errno=0`) |
+| `0xffffffe0…` socket | `0xffffffe0b8f1c2e8` | yes | **yes** (store observed) |
+| `0xffffffde…` cred + mac_label | `0xffffffdee71da500`, `0xffffffdee7216f00` | yes | **no, `EFAULT`** |
+
+Two of my strings were still wrong and this log is what forced them out:
+
+- The label width justification quoted **slot 1 at `label+0x10`**. This device is arm64, so
+  the path Dopamine runs is `mac_label_set(..., 0, -1)` = `kwrite64(label+0x8)` = a 32-byte
+  access ending at `label+0x28`. That is the weaker bound of the two, and it still covers
+  the `0x20` span being registered, but the sentence in the report described the wrong
+  architecture. Corrected in `protosw-13`.
+- **`Failed to restore 6 ucred field(s)`** read like the device had been left damaged. It
+  has not been - the six writes were refused on the way in, so there was nothing to undo -
+  but nothing in the code *checked* that, and I had spent the previous turns insisting that
+  a report must not assert a device state it has not measured. `restore_ucred_fields()` now
+  reads all six fields back against the backup and prints `%d of 6 still hold the backed-up
+  value, so nothing was ever modified`.
+- `UCRED_SIZE` was `0x80` while the credential element has measured `0x90` in four
+  consecutive runs. Writes below `0x80` were unaffected, but the label-embedded case and
+  the tail words sat outside the span the code was willing to touch. Set to the measured
+  size.
+
+## The two leads this log opened, and why only one is safe to chase
+
+With the write map settled, the escape has to end up in one of two places.
+
+**Lead 1 - the label's slot 0 points into a writable region.** In both processes, with
+different credentials, different labels and different offsets between them, `label+0x8`
+held the *same* value: `0xffffffe0b39d2c00`. That is a pointer into the `0xffffffe0` region,
+which is the region whose stores this transport completes. If the sandbox check follows
+that pointer rather than reading the refused `label` object itself, then the write we need
+is in memory we can already write, and no code execution is required.
+
+**This is not yet testable, and the reason is the five reboots.** Every read on this
+transport is a 32-byte access (`EARLY_KRW_LENGTH` is `0x20` whatever size is requested), and
+XNU validates the kernel side of that copy against the containing zone element - that is
+the check that printed `buffer ... overflows object ... of size 144 in zone ...[cred]` and
+panicked the device five times. Reading `0xffffffe0b39d2c00` means trusting that its element
+is at least `0x20` wide, and nothing has measured that. The alignment (`0x400`) suggests a
+large object, but "suggests" is exactly the standard that caused the panics. So the next
+step has to establish the element size from the zone metadata or from a store - which
+fails softly as `EFAULT` - before a single byte of that object is read.
+
+**Lead 2 - make the kernel do the store.** The refusal applies to copies started from user
+space, not to the page: `cr_ref` moves between actions, so kernel code writes that memory
+routinely. That means the way in is to get the kernel to execute a store for us, which is
+what Dopamine does where a plain write is not permitted (`kernel.c:220-229` uses
+`kcall(ksymbol(mac_label_set), ...)` instead of `kwrite64`).
+
+`protosw-13` lays the groundwork read-only. The scan proved this transport has writable
+function pointers in its own objects:
+
+```
+socket+0x18 -> 0xfffffff021ca3c20 (kernel +0x84bc20)   = so_proto
+socket+0x240..0x278 -> kernel +0x640378 / +0x6508f8 / +0x650934 (four identical)
+inpcb+0x28 -> kernel +0x8a9098,  inpcb+0x38 -> kernel +0x8b37f0  (= list_prev, pcbinfo: data, not code)
+```
+
+`so_proto` is the interesting one: it is writable, it points at a struct whose fields *are*
+function pointers, and the spray leaves roughly 22528 sockets x 0x300 bytes of kernel memory
+that this transport can write, which is room for a forged `protosw`. So the build dumps
+`struct protosw` at `so_proto` and, for each pointer found in writable fields, reads the
+first instruction at its target and classifies it by ARM64 prologue (`sub sp, sp, #imm`, a
+pre/post-index `STP`, `STR` pre-index, a bare `ret`) instead of by address range - text and
+data are interleaved in a Mach-O cache and nothing here has proved where the executable
+segment begins. `inpcb+0x28` and `inpcb+0x38` are already known to be data (`list_prev` and
+`pcbinfo`, which is how `ipi_zone` was reached), so they are listed as such rather than
+counted as hijack targets.
+
+Nothing in `protosw-13` jumps anywhere. A wrong target is a reboot, and the point of this
+build is to find out which of those pointers is a real routine entry before any of them is
+overwritten.
+
 ## writemap-12: the block is a policy on our copy, not a page permission
 
 `writable-11` ran twice, once per exploit, and both runs agree. That is what makes this
