@@ -1,0 +1,4 @@
+#ifndef SWORD_LIBJAILBREAK_PRIMITIVES_H
+#define SWORD_LIBJAILBREAK_PRIMITIVES_H
+#include "SwordSupport.h"
+#endif
