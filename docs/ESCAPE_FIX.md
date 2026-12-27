@@ -509,48 +509,69 @@ What the probe does not claim: that a result there says anything about the crede
 The refusal pattern so far is region-shaped (`0xffffffde...` refuses; `0xffffffdf` and
 `0xffffffe0` accept), and kernel image addresses are a third case that had never been measured.
 
-## The route this log actually points at, and what has to be measured first
+## Corrections to the previous two sections, both found in the source
 
-Reading the credential map again with the write map in hand:
+After pushing the analysis above I went to reuse two of its claims and checked them against the
+code instead of against my notes. Both were wrong in the same way - true of Dopamine, false of
+this repo:
+
+* **"the kernel task is already reachable in both exploits" - false.** `task_self()` in
+  `Support/SwordSupport.c:414` returns `(uint64_t)mach_task_self()`, i.e. our *user* Mach port
+  cast to an integer, and `task_get_ipc_port_kobject()` at `:422` is a stub that prints
+  "not available in standalone mode (only needed by the iOS 15 fallback)" and returns 0. Its one
+  call site, `Exploits/DarkSword/DarkSword.m:692`, is inside `darksword_init_iosurface()`, which
+  the iOS 16 path never reaches. So Dopamine's `util.c:96-104` chain (`proc_task(proc_self())`
+  then `ipc_port.kobject`) has no equivalent here, and no `task` offset exists in
+  `Support/SwordOffsets.h` (`grep -n task` there returns nothing). The "task pointer" value that
+  appears in some of my earlier notes is not emitted by any string in this source
+  (`grep -rn "task pointer"` is empty) and must be treated as unverified until it is re-derived.
+* **the credential-element block quoted above cannot be tied to a specific boot.** The element
+  map *is* part of the diagnostic flow - `test_write_class()` calls
+  `dump_element_map(g_self_ucred, "our credential", ...)` at `SwordSupport.c:2493` - so a `ksym-14`
+  DIAG run did print `+00:`, `+10:` and the neighbour lines. But zone addresses change every boot
+  (the socket was `0xffffffe0b3ebcf80` in one run and `0xffffffe0b39d2a20` in another), and I
+  transcribed that block from notes rather than re-reading it out of the log I was analysing, so
+  the *values* are not established evidence even though the *format* is real. Re-read the block
+  from the `ksym-14` log before anything is planned around `cr_list`.
+
+## What already measures the decisive question, and needs reading rather than writing
+
+The fake-credential route turns on one unknown: is our own `struct proc` writable through this
+transport? That is *not* new code - `restore_ucred_fields` already probes it exactly the way it
+probes the credential:
 
 ```
---- our credential element zone-aligned base 0xffffffdee71ea110 ---
-  +00: 0xffffffe0b3ebcf80      <- ucred hash-chain neighbour
-  +08: 0
-  +10: 0x8f                    <- cr_ref, moves between actions
-...
-+0144: 0xffffffe0b3ebed40      <- the same field in the next element
+Support/SwordSupport.c:2617-2631
+    if (g_self_proc) {
+        sword_read32_obj(g_self_proc + g_offsets.proc_svuid, &g_proc_svuid_backup, ...);
+        write_zero_confirmed(g_self_proc, g_offsets.proc_svuid, PROC_ACCESS_SPAN,
+                             want_uid, "proc.svuid", &g_proc_svuid_written, ...);
+        write_zero_confirmed(g_self_proc, g_offsets.proc_svgid, ..., "proc.svgid", ...);
+    }
 ```
 
-`ucred.cr_list` (`+0x00`/`+0x08`) points at other ucreds, and those live at `0xffffffe0b3eb...`
-- the region this transport **can** write, not the `0xffffffde...` region it refuses. Our own
-ucred is in the refused part. So ucred objects exist in writable memory; it is only *ours* that
-is not reachable by a copy.
+`write_zero_confirmed` is the value-changing, read-back, restore, real-`errno` helper, and the
+`ksym-14` header line confirms the object address is known (`socket=… ucred=… label=… proc=…
+proc_ro=…`, `SwordSupport.c:1530`). Both proc objects and the ucred carry a `0xffffffde...`
+address, so these two lines are the region-versus-object test:
 
-That makes a third route worth measuring, and it needs no code execution, no gadget and no ROP:
+* `proc.svuid ... result -6, errno 14` - the whole `0xffffffde...` region refuses copies. The
+  fake-ucred route dies with the real route, because the one pointer it needs to edit is in that
+  region, and the only paths left are ones the copy transport can reach at all.
+* `proc.svuid ... readback 0 -> ..., restored` - the region hypothesis is dead: it is the
+  credential *object* that is protected, not the address range. Then planting a fake ucred in the
+  socket zone (writable, ~22528 x 0x300 bytes from the spray) and pointing `proc_ro.ucred` at it
+  is a real route with no code execution, and the missing piece is only `proc_ro.ucred` itself -
+  locatable the same way `socket.cred = 0x1e0` was, by value-matching the known ucred address
+  across `proc_ro`.
 
-1. Build a fake `struct ucred` **inside our own socket object** - writable, address known, and
-   the spray leaves about 22528 x 0x300 bytes of it. Every field is one this project has now
-   measured on live data (`cr_ref +0x10`, `cr_uid +0x18`, `cr_ruid +0x1c`, `cr_svuid +0x20`,
-   `cr_groups +0x28`, `cr_label +0x78`), and the fake label can sit alongside it with its slots
-   already set to what Dopamine writes by hand (`mac_label_set(..., 0, -1)`, `kernel.c:220-229`).
-   Unlike the real objects, this memory is ours to write with a copy - already proven.
-2. Then only **one** pointer has to change: the `p_ucred`/`proc_ro.ucred` of our own process.
-   That is a single store in a zone that has never been measured, so before anything else it has
-   to be measured the same way the socket zone was: a value-changing write, read back, restored,
-   with the real `errno` reported.
-3. To get the `proc` address: `task_get_ipc_port_kobject(mach_task_self(), ...)` already exists in
-   DarkSword (`DarkSword.m:692`, used for the IOSurface port), so the `task` kaddr is reachable,
-   and `task->task_proc` gives `proc`. Both must be confirmed against live values the way
-   `socket.cred` and `ucred` were - `p_flag` at `proc+0x454` and `pid` at `proc+0x68` are
-   available for exactly that check.
-
-Why this is worth more than the protosw route right now: every step is either already proven
-(socket/inpcb stores land) or fails softly (a refused store returns EFAULT, as it has every
-time so far), whereas a hijacked function pointer that jumps to the wrong address is a reboot.
-The protosw work in `linkedit-15` is what decides whether that risk is ever needed - if kernel
-`__DATA` turns out to be writable, editing the real protosw is enough to make Dopamine's
-`kcall(mac_label_set)` fallback reachable.
+So before writing another probe, read those two lines out of the log that was already returned -
+and note which button produced it, because they are different actions: the `proc.svuid` /
+`proc.svgid` probes live in `restore_ucred_fields()`, which runs on the **UNSANDBOX** action, not
+in the diagnostic write test (that one only covers socket, inpcb, credential and label classes).
+A log produced by DIAG will therefore answer the element-map question and not the `proc` one. If
+the lines are missing because `g_self_proc` was 0 or `proc_found` false, that is itself the
+answer to a different question and the `socket=... proc=... proc_ro=...` header line says so.
 
 ## ksym-14: the classifier in protosw-13b was wrong, and four kernel functions were reported as data
 
