@@ -132,8 +132,11 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
     [self appendLog:[NSString stringWithFormat:@"System: %@ %@\n",
                      UIDevice.currentDevice.systemName,
                      UIDevice.currentDevice.systemVersion]];
-    [self appendLog:@"Press Run Exploit. After KRW verification, only read-only "
-                     "inspection runs; automatic credential and label writes stay disabled.\n"];
+    [self appendLog:@"Press Run Exploit. After KRW verification the app runs a read-only "
+             @"diagnostic (object maps plus value-changing writes that are put straight "
+             @"back), then attempts the real credential and MAC-label writes; every write "
+             @"is verified by readback and reverted if it does not help. Startup state "
+             @"below is before any of that."];
 
     NSError *varError = nil;
     NSArray *varItems = [NSFileManager.defaultManager

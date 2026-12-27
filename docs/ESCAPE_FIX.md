@@ -426,6 +426,88 @@ quite possibly shared with other processes, and writing `cr_uid = 0` into it mak
 `jbdomain_root.c` swaps the *pointer* (`proc_ucred_update(proc, ucred)`) and then
 clears a label slot, rather than editing ids in place.
 
+## writemap-12: the block is a policy on our copy, not a page permission
+
+`writable-11` ran twice, once per exploit, and both runs agree. That is what makes this
+a kernel fact rather than an exploit bug:
+
+| destination | access | DarkSword | ClearSword |
+| --- | --- | --- | --- |
+| `pcb+0x158` (`0xffffffdf...`) | **value-changing** marker | `rc=0 errno=0` | `rc=0 errno=0` |
+| `cred+0x38` (`0xffffffde...`) | **value-changing** marker, 3 attempts | `errno=14` x3 | `errno=14` x3 |
+| `cred+0x18` (`uid 501 -> 0`) | the elevation write | `errno=14` | `errno=14` |
+| `label+0x08/0x10/0x18` (`0xffffffde...`) | slot 0/1 = `-1`, slot 2 = `0` | refused | refused |
+| both `rwSocket`/`controlSocket` | `SO_TYPE` | `2`, `errno=0` | `2`, `errno=0` |
+
+The file-descriptor check was in there precisely so that this table could not be an fd
+artefact: both descriptors were live `SOCK_RAW` sockets in both runs.
+
+Three measurements from the same log settle the mechanism, and none of them is
+inferred:
+
+1. **The credential page is readable through the same copy path.** The whole map -
+   `-32` through `+0x184` - arrives via `getsockopt`, i.e. a `copyout` whose kernel side
+   is that page.
+2. **The kernel writes that page itself.** `cr_ref` read `0x85`, then `0x84`, then `0x7e`
+   in three consecutive actions of one run. A credential whose refcount moves is a
+   credential that `kauth_reference`/`kauth_cred_release` are updating.
+3. **Our copy into it is refused before faulting** - `EFAULT`, not a reboot. A store to
+   a page the MMU marks read-only faults inside the kernel and panics.
+
+So the page is mapped and writable *by kernel code*, and the refusal is specific to
+copies that *we* initiate. That kills whole families of plans at once:
+
+- **No socket option will do it.** Every `setsockopt`/`getsockopt` trick is a copy.
+- **"Just write it physically" does not work either**, for a reason this log made clear.
+  `pe_v1` builds its windows with `mach_vm_allocate` + writing `randomMarker` to every
+  page + `mach_make_memory_entry_64(searchMappingAddress)` - so the entry indexes the
+  frames *of our own region*, and the plant only reaches the inpcb because that page had
+  been freed from the spray and reused. The credential was allocated at process start and
+  never belonged to us, so its frame is not in any list the entry can index. Reaching it
+  physically means first winning a frame-reuse race against the `cred` zone.
+- **Fixing the page tables is not the problem**, because the page tables are not the
+  problem - which also means a page-table write would not have helped.
+
+What remains is the only thing that can write a zone the copy path rejects: **make the
+kernel execute the store.** Dopamine already models this exactly where it needs it -
+`BaseBin/libjailbreak/src/kernel.c:220-229` refuses to `kwrite64` the label and instead
+does `kcall(NULL, ksymbol(mac_label_set), 3, ...)` when a plain write is not permitted.
+Building the same thing here needs a function pointer inside memory this transport *can*
+write, which is measurable, so `writemap-12` adds `dump_code_pointers()`: it walks our
+socket and inpcb in 8-byte steps and reports every word that lands inside
+`[kernel_base, kernel_base + 0x10000000)`. Read-only; it is the input to the next step.
+
+`test_write_class()` also gained the measurement `geomprobe-9` could not make -
+**a value-changing write that is then put back**, at `socket + so_usecount`. The field is
+the right choice for this: the exploit inflates `so_usecount` to `0x100100001003` on
+purpose so the socket is never freed (`confirmed socket.usecount=0x22c: leak marker
+present`), so holding one extra reference for microseconds cannot free or reuse anything,
+and the original value is restored immediately. If this reads back as changed, the
+transport's store is proven to reach kernel memory; if it reads back unchanged, then
+`errno=0` at `pcb+0x158` was never evidence of a write and the whole plan needs review.
+
+### Three of my own messages were wrong, and this log is what caught them
+
+- **`MAC label slot %d write failed ... (the 32-byte transport window would leave the
+  object)`** was a lie carried over from the old refusal. With
+  `g_label_owner_size == TRANSPORT_WINDOW == 0x20`, `compute_window()` returns exactly
+  `[label, label+0x20)` - the window equals the object, so the bounds were legal and the
+  message described a check that had passed. It now reports `g_last_write_errno`, and
+  distinguishes `no errno - refused locally before it was sent` from a kernel refusal, so
+  the next log will state whether the label write reached the kernel at all.
+- **`geometry PROVEN (slot 0 writable)`** claimed a property that nothing had measured.
+  Renamed to `REGISTERED (span accepted, write not proven - writable only if a write
+  lands)`.
+- **`(0x1c720 from the credential, so not this element's tail)`** printed a literal from an
+  older run while the same line's own numbers said `+0x2f410`, then `+0x1d7e0`. The label
+  distance is per-boot, not a constant; it now prints the measured delta.
+
+One inconsistency worth recording rather than papering over: `UCRED_SIZE` is `0x80` while
+the element measured live is `0x90` (`CRED_ELEMENT_SIZE`). Every write below `+0x80` is
+unaffected, so nothing failed here because of it, but it means a write into the last 16
+bytes of the credential - which is where an embedded label would have lived - would be
+refused by the local bounds check on this device.
+
 ### writable-11: report the error, and try the write that can actually work
 
 `early_kwritebuf()` cannot report failure, so the first change is a variant that can.
