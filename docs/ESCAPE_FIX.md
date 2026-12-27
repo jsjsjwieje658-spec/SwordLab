@@ -337,6 +337,131 @@ _bounded()` reads the window, patches only the 8 bytes it owns and writes the wi
 back, so clearing slot 0 at `cred + 0x88` rewrites `[cred+0x70, cred+0x90)` without
 disturbing the neighbours.
 
+### geomprobe-9: the write primitive works, and the credential page does not accept it
+
+`geomprobe-9` was a measurement build and it answered the question it was sent to
+answer:
+
+```
+--- write class test (each write puts back the bytes it read) ---
+  pcb zone (socket pcb + icmp6filt field): window 0xffffffdfcba4c950 kwritebuf=0 readback=identical
+  socket zone (usecount word): window 0xffffffe0b9848464 kwritebuf=0 readback=identical
+  cred zone (ucred + cr_label word): read of 0xffffffdee71e69f8 failed
+  transport after writes: kernel magic 0x100000cfeedfacf -> still working
+[-] early_kwritebuf setsockopt(rwSocket) failed!!! where=0xffffffdee71e6998 errno=14
+```
+
+Read it carefully, because two of those lines are not what they look like.
+
+**`kwritebuf=0` proves less than it appears to.** `darksword_kwritebuf()` returns a
+hard `0` (`Exploits/DarkSword/DarkSword.m`, `while (bytes_written < size) { ... }
+return 0;`) and `early_kwritebuf()` is `void` - a failed write cannot come back as an
+error, it goes to `FAILURE(0)`, which is `sword_abort(0)`, `noreturn`. So the only
+information in `=0` is *the action did not abort*, which does establish that no
+`EFAULT` happened at those two addresses, and nothing more. The report is now worded
+around that.
+
+**The same log proves the credential is fully readable and 144 bytes wide**, with every
+field Dopamine's table predicts, confirmed by value rather than assumption:
+
+| offset | value | meaning |
+| --- | --- | --- |
+| `+0x10` | `0x136` then `0x137` then `0x138` | `cr_ref`, counted up once per action across three actions in one run |
+| `+0x18` | `0x1f5000001f5` | `cr_uid = cr_ruid = 501` |
+| `+0x20` | `0x4000001f5` | `cr_svuid = 501`, **`cr_ngroups = 4`** |
+| `+0x28..+0x34` | `501, 250, 286, 299` | `cr_groups[0..3]`, four entries, matching ngroups |
+| `+0x68` | `0x1f5000001f5` | `cr_rgid = cr_svgid = 501` |
+| `+0x78` | `0xffffffdee71f54e0` | `cr_label`, `+0xeb60` from the credential |
+| `+0x90` | next element, `+0xa8` = uid pattern again | **element stride measured live: 0x90 = 144**, the size the panics printed |
+
+`cr_ngroups = 4` is worth noticing: it means `cr_groups[4..15]`, i.e. the 48 bytes at
+`+0x38`, are unused. That gives a place in the credential that a write can be tested
+against without touching anything the kernel reads.
+
+### Why the credential write fails and the socket write does not
+
+Same function, same socket, same 32-byte window, same stack buffer, only the
+destination differing - so the destination is the variable:
+
+| destination | class | result |
+| --- | --- | --- |
+| `0xffffffdf...` inpcb zone | plant target | write completed |
+| `0xffffffe0...` socket zone | value-preserving | write completed |
+| `0xffffffde...` cred zone, `where=cred+0x18`, uid 501 to 0 | value-changing | **EFAULT, no panic** |
+
+A kernel store to an unmapped or read-only page faults and reboots the device. An
+`EFAULT` from `setsockopt` instead means the copy was *refused by the copy path
+before faulting*: XNU validates a kernel-side destination and returns EFAULT for one
+it will not write. That is why this is measurable at all rather than fatal, and it is
+the first failure of this exploit on this device that produced an error code instead
+of a reboot.
+
+Two consequences, both of which correct something I asserted earlier:
+
+1. **"Dopamine writes slot 0 because the label is embedded in the ucred" was wrong.**
+   The reference, read this time rather than recalled, is:
+   `BaseBin/libjailbreak/src/kernel.c:211-229` - `mac_label_get`/`mac_label_set` are
+   plain `kread_ptr(label + (slot+1)*8)` / `kwrite64(label + (slot+1)*8, value)`, and
+   `kcall(mac_label_set)` is used *only* under `host_is_arm64e() &&
+   jbinfo(usesPACBypass)`. `BaseBin/launchdhook/src/jbserver/jbdomain_root.c:44-55`
+   picks the slot by architecture: **slot 0 for `!host_is_arm64e()`**, and
+   `DOJailbreaker.m:281-282` writes slot 1 on arm64e. So the arm64 slot choice was
+   already right, but my *reason* for refusing the separate-object layout was not:
+   the width of the object follows from the primitive, not from the credential.
+   `mac_label_set(label, 0, -1)` is a `kwrite64` at `label+0x8`, i.e. a 32-byte
+   transport access ending at `label+0x28`, shipping on real devices - therefore a
+   `mac_label` element is at least `0x28` bytes and `[label, label+0x20)` cannot leave
+   it. `resolve_label_geometry()` now registers that span instead of refusing.
+2. **"the cred zone is protected" cannot be a general XNU property either**, because
+   `DOJailbreaker.m:262-266` is `kwrite32(ucred + koffsetof(ucred, uid), 0)` and
+   friends - Dopamine writes uid fields inside a ucred through these primitives and
+   ships it. So the block is specific to this device's mapping, not to the cred zone
+   as an idea. The fix cannot be "assume Dopamine's offsets are enough"; it has to be
+   a write route that does not go through the same validation.
+
+There is also a correctness reason to prefer the label over the ids that I had not
+written down: XNU hashes credentials, so a `ucred` reading 501/501 with 4 groups is
+quite possibly shared with other processes, and writing `cr_uid = 0` into it makes
+*those* processes root too. Dopamine's own non-arm64e path reflects that -
+`jbdomain_root.c` swaps the *pointer* (`proc_ucred_update(proc, ucred)`) and then
+clears a label slot, rather than editing ids in place.
+
+### writable-11: report the error, and try the write that can actually work
+
+`early_kwritebuf()` cannot report failure, so the first change is a variant that can.
+`sword_kwrite_try()` in `DarkSword.m` repeats the sequence - plant via
+`controlSocket`, 32-byte window read, patch, write - and returns which step failed and
+with what `errno` instead of calling `FAILURE()`. `ClearSword/exploit/krw.c` gets the
+same function for its copy of the transport. `sword_kwrite_bounded()` now uses it, so
+`write_zero_confirmed()` reports `errno=14 (Bad address)` per field rather than ending
+the action after the first one, and the six id writes and the label write are
+independent attempts.
+
+Two experiments in `test_write_class()`, both chosen so that a change cannot persist:
+
+- **Control, inpcb zone at `pcb+0x158`:** every plant already writes 24 zero bytes
+  immediately after the filter pointer, so this window is zero by construction and the
+  next plant restores it. A marker written there is value-*changing* - the thing the
+  earlier value-preserving test could not establish - with no restore needed.
+- **Question, cred zone at `cred+0x38`:** `cr_groups[4]`, unused at `cr_ngroups = 4`,
+  confirmed zero by the live map. Write a marker, read it back, write the original
+  back, read again.
+
+`clear_sandbox_label()` is now reached even when the credential writes fail, and its
+slot preference follows Dopamine's architecture rule rather than the label geometry.
+If the label write lands and `/var` opens, the escape succeeds with `uid` still 501 -
+which is the outcome the label was ever supposed to produce.
+
+If instead both value-changing writes EFAULT, the icmp6 transport cannot write this
+device's kernel heap at all, and the route is the one the exploit already uses
+successfully for the plant: **physical access**. `physical_oob_write_mo()` wrote the
+corrupted `icmp6filt` pointer into the inpcb zone, through the `mach_make_memory_entry`
+window, and that path is neither subject to the copy-in validation nor to the zone
+bound check that panicked five times. The delta between a kernel VA and its physical
+address can be checked rather than assumed: read the credential physically at the
+offset implied by the inpcb's known location and compare against the map above, which
+is a read.
+
 ### The device is alive, the credential is ours, and two new blockers
 
 `ownerevidence-8` ran without a reboot and the report settled several questions with

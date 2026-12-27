@@ -18,6 +18,13 @@ typedef struct {
 int sword_run_exploit(const char *flavor);
 int sword_get_kernel_info(uint64_t *base, uint64_t *slide);
 int sword_read_kernel(uint64_t address, void *buffer, size_t size);
+// Value-preserving-free write attempt that reports failure instead of aborting the
+// running action. *err carries the errno of whichever step failed. Returns 0 on
+// success, -2 plant, -3 data write, -4 window read.
+int sword_kwrite_try(uint64_t address, const void *buffer, size_t size, int *err);
+// The two descriptors the icmp6 transport is driving, 0 when unset.
+int sword_rw_socket_fd(void);
+int sword_control_socket_fd(void);
 
 // Post-KRW, self-only helpers. These are intentionally limited to the
 // process that loaded the framework; there is no arbitrary-pid interface.
