@@ -202,53 +202,78 @@ The response is to stop guessing at all:
   else happens. The next report therefore carries the actual layout instead of a
   reboot.
 
-### Panic 4: the map itself crashed, and what that taught
+### Where the panics actually came from: the offset prober
 
-The `labelmap-3` build refused to write the label, and the device still rebooted
-with the identical signature (verified by UUID: DarkSword `9A4633A4…`, app
-`B74B27DF…`, both = the IPA handed out on 27/12 09:16):
+Every one of the five logs carries the same fault and the same 15 kernel frames:
 
 ```
-zone bound checks: buffer 0xffffffde1b524ba0 of length 32 overflows object
-0xffffffde1b524b20 of size 144 in zone ...[cred]        (again: obj+0x80, length 0x20)
+zone bound checks: buffer <object>+0x80 of length 32 overflows object <object>
+                   of size 144 in zone ...[cred]        @zalloc.c:1282
 ```
 
-The fault was in the diagnostic, not in the escape: `dump_credential_map()` read
-16 bytes at each pointer it found, but **a read through this transport is also a
-32-byte window** (`getsockopt` copies `sizeof(struct icmp6_filter)` too, and the
-target is planted with the same `setsockopt`), so reading the label word from a
-neighbouring credential planted a window at `<cred>+0x80` - the same illegal
-access, reached through `kreadbuf` instead of `kwritebuf`.
+Each build was identified by `LC_UUID` (app `30865E30`/`1D3AC792`/`B74B27DF`,
+DarkSword `8659BA72`/`19BB3740`/`E740BFE0`/`9A4633A4`/`64719491`), and each
+DarkSword module offset in the backtrace was then resolved against the artifact
+that produced it with `nm -n`. All five symbolize to one path:
 
-The rule this establishes, and which the code now enforces everywhere:
+```
+sword_post_run_protected
+  -> sword_post_inspect_self
+    -> locate_self_credential
+      -> resolve_offsets
+        -> sword_offsets_probe
+          -> discover_chain
+            -> chain_reachable
+              -> probe_read64 -> probe_read -> offsets_read_fn -> kreadbuf
+```
 
-> An address may only be used as a window start when `address + 32` stays inside
-> the zone element that owns it. Reads carry the same risk as writes.
+So none of the three fixes in the previous sections was ever on the faulting path -
+the label write, the write gate and the credential map were all innocent. What
+crashed the device was **offset discovery**, and it has been crashing it since the
+first build that contained the prober.
 
-Consequences in `safemap-5`:
+Why the prober crashes the device, in one sentence: `offsets_read_fn` handed the
+prober the raw primitive (`kreadbuf`), whose every access is a 32-byte window at
+the exact address it is given, and a candidate sweep dereferences *values* - when
+`so_background_thread` happens to hold a `ucred` instead of a `thread_t`, the
+prober asks for `cred + 0x350`, and the window that lands there crosses the end of
+a 144-byte zone element. Five builds, five different gates, same window.
 
-- `dump_credential_map()` follows no pointers. It issues exactly three reads, each
-  confined to one element: `[cred-0x20, cred)`, `[cred, cred+0x90)` and
-  `[cred+0x90, cred+0x120)`.
-- `cred_element_probe()` replaces the old stride scan. It answers two questions
-  from those same bounded reads: does `*(cred+0x78) == cred+0x80` (the label is
-  embedded in *our* credential), and does the element at `cred+0x90` show the same
-  pattern (the 0x90 stride measured from the panic logs is confirmed live). Only
-  when the first is true does `g_label_proven` become 1; the unproven branch sets
-  the writable label extent to zero, which makes every slot accessor return
-  `-EINVAL` before touching memory.
-- Ownership is now checked before any write: uid/gid equality cannot prove a
-  credential is ours because every user app runs with the same ids, and the KRW
-  socket is taken from the inpcb list rather than from this process's fd table. The
-  report therefore prints `so_last_pid` next to `getpid()`, and if neither that nor
-  the validated proc chain identifies this process, the credential is marked
-  `UNOWNED, writes refused` and only the map is produced.
+Two things follow from that, and they are the reason the fix had to be in the
+prober:
 
-That is also a candidate explanation for the whole saga: if the KRW socket belonged
-to another task, then `so_cred` was never our credential, the `+0x78` word was some
-other credential's `cr_label` (which is why it resolved to `<cred element>+0x80`
-rather than to `our cred+0x80`), and no amount of label-slot arithmetic could have
-unsandboxed this process.
+1. Reads carry exactly the same risk as writes. The transport cannot do an 8-byte
+   read; `early_kreadbuf` always moves `EARLY_KRW_LENGTH` = 0x20 bytes, and its
+   only protection is a *page* boundary check, which a 144-byte zone element sits
+   comfortably inside.
+2. A blind pointer chase cannot be made safe by picking the window better. Either
+   the object's size is known, or a 32-byte window may not be placed past its head.
+
+The code now states that as an invariant, and the prober keeps it:
+
+- Every read goes through a **span registry**. A span is a claim that
+  `[base, base + limit)` lies in one zone element, and no window is ever built that
+  passes the end of the span containing it (windows are end-anchored, so a request
+  for `cred + 0x78` becomes the window `[cred + 0x70, cred + 0x90)`).
+- Claim levels are justified by evidence: `0x20` for any head, `0x80` for a
+  candidate being swept, `0x90` for a credential *after* its refcnt/uid head shape
+  matched, and `0xc00`/`0x1100` for a thread or proc **only after the mutual queue
+  chain at offset 0 has been read back and verified** - the test a credential
+  cannot pass, because `struct ucred` begins with an `lck_rw_t`.
+- Offsets the prober cannot prove are left at their table values and reported as
+  refusals instead of being guessed.
+- **Probing is now opt-in.** The version table already carries the offsets Dopamine
+  ships for this generation, so the default path is table offsets verified field by
+  field against live values (`usecount` shape, uid/gid equality, `so_last_pid`).
+  Live discovery returns with `SWORDLAB_PROBE=1` or an empty
+  `Documents/swordlab-probe.cfg`.
+
+`Tests/test_sword_offsets.c` has a case for it: the fake kernel is poisoned so that
+every `so_background_thread` candidate points at the credential, and the test
+asserts that the prober never reads a single byte past `cred + 0x90`, rejects the
+bogus chain, still resolves the socket fields, and reports the refusals. The probe
+still recovers a fully shifted layout (14 corrections) inside the gate, so this is
+not safety bought by turning the feature off.
 
 ### The mechanism, which is the part worth knowing
 

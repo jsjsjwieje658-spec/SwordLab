@@ -34,7 +34,10 @@
 #define TEST_TABLE_ENTRIES     2048
 #define TEST_MAX_REGIONS       128
 
+static int g_checks;
+
 #define CHECK(condition) do { \
+    g_checks++; \
     if (!(condition)) { \
         fprintf(stderr, "CHECK failed at %s:%d: %s\n", \
                 __FILE__, __LINE__, #condition); \
@@ -489,6 +492,6 @@ int main(void)
     test_invalid_profile_performs_no_reads();
     test_read_failure_fails_closed();
     test_silent_read_cannot_fake_metadata();
-    puts("SwordTranslation host tests: 10 passed");
+    printf("%s host tests: %d checks passed\n", "SwordTranslation", g_checks);
     return 0;
 }

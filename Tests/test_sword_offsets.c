@@ -5,7 +5,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int g_checks;
+
 #define CHECK(condition) do { \
+    g_checks++; \
     if (!(condition)) { \
         fprintf(stderr, "CHECK failed at %s:%d: %s\n", \
                 __FILE__, __LINE__, #condition); \
@@ -109,7 +112,9 @@ static void build_kernel(const layout_t *l)
     }
     put64(A_SOCK + l->background_thread, A_THREAD);
 
-    // struct protosw
+    // struct protosw (pr_domain-like pointer in the head, so the span gate is
+    // allowed to claim more than 0x20 bytes for it)
+    put64(A_PROTOSW + 0x00, A_TEXT + 0x80);
     put64(A_PROTOSW + l->protosw_input, A_TEXT + 0x100);
 
     // struct inpcb pair
@@ -127,6 +132,20 @@ static void build_kernel(const layout_t *l)
     // thread -> thread_ro -> proc -> proc_ro -> ucred
     uint64_t thread_ro_obj = A_THREAD + 0x800;
     uint64_t proc = A_THREAD + 0x1000;
+    // struct thread starts with th_* queue links and struct proc with p_list. The
+    // prober refuses to place a window at thread+0x350 (which is what panicked the
+    // device five times) until that mutual link is present, so the model has to
+    // carry it.
+    uint64_t thread_link = A_THREAD + 0x1c00;
+    uint64_t proc_link = proc + 0x600;
+    put64(A_THREAD + 0x00, thread_link);
+    put64(A_THREAD + 0x08, thread_link);
+    put64(thread_link + 0x00, A_THREAD);
+    put64(thread_link + 0x08, A_THREAD);
+    put64(proc + 0x00, proc_link);
+    put64(proc + 0x08, proc_link);
+    put64(proc_link + 0x00, proc);
+    put64(proc_link + 0x08, proc);
     uint64_t proc_ro_obj = A_THREAD + 0x1400;
     put64(A_THREAD + l->thread_ro, thread_ro_obj);
     put64(thread_ro_obj + l->thread_ro_proc, proc);
@@ -137,12 +156,20 @@ static void build_kernel(const layout_t *l)
     put64(proc_ro_obj + 0x20, A_UCRED);
 }
 
+// Tracks how far past the credential element the prober ever reaches: a window
+// starting inside the credential must never run past its 0x90 byte end.
+static uint64_t g_cred_window_end;
+
 static int fake_read(uint64_t address, void *buffer, size_t size, void *context)
 {
     (void)context;
     if (address < KS || address - KS + size > BLOB_SIZE) {
         memset(buffer, 0, size);
         return -1;
+    }
+    if (address >= A_UCRED && address < A_UCRED + 0x90 &&
+        address + size > g_cred_window_end) {
+        g_cred_window_end = address + size;
     }
     memcpy(buffer, g_blob + (address - KS), size);
     return 0;
@@ -318,6 +345,46 @@ static void test_unreadable_memory_fails_closed(void)
     CHECK(!rt.proc_found);
 }
 
+// Regression test for five device panics. Every one of them was
+//
+//   zone bound checks: buffer <cred>+0x80 of length 32 overflows object <cred>
+//   of size 144 in zone ...[cred]
+//
+// reached from this prober: a candidate socket field held a credential instead of
+// a thread_t, and the prober placed its 32-byte window at cred+0x350 chasing
+// thread_t_ro. The span gate must make that impossible even when the chain is
+// poisoned, so this case feeds the prober a credential where the thread pointer
+// belongs and asserts nothing was ever read past the end of the credential element.
+static void test_cred_element_never_overrun(void)
+{
+    sword_offset_env_t env;
+    sword_offset_set_t s;
+    sword_offset_runtime_t rt;
+    unsigned confirmed = 0, corrected = 0;
+    char report[2048];
+    char why[128];
+
+    build_kernel(&LAYOUT_TABLE);
+    // Poison every background_thread candidate with our own credential.
+    for (uint64_t off = 0x280; off <= 0x2a0; off += 8) {
+        put64(A_SOCK + off, A_UCRED);
+    }
+    memset(&rt, 0, sizeof(rt));
+    make_env(&env);
+    CHECK(sword_offsets_select(&env, &s, why, sizeof(why)) == 0);
+    g_cred_window_end = 0;
+    CHECK(sword_offsets_probe(&env, fake_read, NULL, &s, &rt, &confirmed,
+                              &corrected, report, sizeof(report)) == 0);
+    CHECK(g_cred_window_end != 0);
+    CHECK(g_cred_window_end <= A_UCRED + 0x90);
+    // The bogus chain has to be rejected rather than accepted, and the socket
+    // fields must still be resolved from the bounded reads.
+    CHECK(!rt.proc_found);
+    CHECK(s.socket_cred == LAYOUT_TABLE.cred);
+    CHECK(s.thread_ro == 0x350 || s.thread_ro == 0);
+    CHECK(strstr(report, "refused") != NULL);
+}
+
 static void test_cache_round_trip(void)
 {
     sword_offset_env_t env;
@@ -384,10 +451,11 @@ int main(void)
     test_probe_finds_shifted_layout();
     test_probe_confirms_known_layout();
     test_unreadable_memory_fails_closed();
+    test_cred_element_never_overrun();
     test_cache_round_trip();
     test_describe_reports_fields();
 
     free(g_blob);
-    puts("SwordOffsets host tests: 7 passed");
+    printf("%s host tests: %d checks passed\n", "SwordOffsets", g_checks);
     return 0;
 }

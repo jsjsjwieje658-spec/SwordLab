@@ -642,6 +642,9 @@ void sword_support_set_ppl_bypass_ready(int ready)
 
 #define TRANSPORT_WINDOW 0x20
 
+#define SWORDLAB_PROBE_SWITCH_FILE \
+    "/var/mobile/Documents/swordlab-probe.cfg"
+
 typedef struct {
     uint64_t start;
     size_t length;
@@ -1074,10 +1077,32 @@ static int resolve_offsets(char *report, size_t report_size)
                       env.darwin_patch);
     }
 
+    // All five device panics were inside the prober, not the escape: candidate
+    // sweeps dereference values that are only occasionally pointers, and each such
+    // guess places a 32-byte window inside whatever zone element really holds it.
+    // The version table already carries every offset Dopamine uses for this
+    // generation, so probing is now opt-in (SWORDLAB_PROBE=1) and the escape runs
+    // on table offsets verified field by field against live values.
+    const char *probe_switch = getenv("SWORDLAB_PROBE");
+    // Reachable switch: create an empty swordlab-probe.cfg in the SwordLab folder
+    // shown in the Files app to ask for live offset discovery again.
+    int probe_enabled = (probe_switch && probe_switch[0] != '0' &&
+                         probe_switch[0] != '\0') ||
+                        access(SWORDLAB_PROBE_SWITCH_FILE, F_OK) == 0;
     unsigned confirmed = 0, corrected = 0;
-    sword_offsets_probe(&env, gPrimitives.kreadbuf ? offsets_read_fn : NULL,
-                        NULL, &g_offsets, &g_runtime, &confirmed, &corrected,
-                        g_offsets_report, sizeof(g_offsets_report));
+    if (probe_enabled && gPrimitives.kreadbuf) {
+        sword_offsets_probe(&env, offsets_read_fn, NULL, &g_offsets, &g_runtime,
+                            &confirmed, &corrected, g_offsets_report,
+                            sizeof(g_offsets_report));
+    } else {
+        report_append(g_offsets_report, sizeof(g_offsets_report),
+                      "Offset probing %s: table values in use. Every read the "
+                      "prober makes is a 32-byte window inside a zone element, so a "
+                      "wrong candidate reboots the device; that is where all five "
+                      "panics came from. Set SWORDLAB_PROBE=1 to probe again.%s\n",
+                      probe_enabled ? "returned no usable chain" : "disabled",
+                      probe_enabled ? "" : " (this is the safe default)");
+    }
     g_offsets.static_base = static_base;
 
     char described[512];
@@ -1347,7 +1372,7 @@ static int have_current_cs_platform_binary(void)
 // Bumped whenever the escape logic changes, and printed at the top of every
 // post-KRW report and into the on-disk escape log. A panic log alone cannot say
 // which build produced it; this string can.
-#define SWORDLAB_ESCAPE_BUILD "safemap-5"
+#define SWORDLAB_ESCAPE_BUILD "tableonly-6"
 
 // Which revision of the escape logic this binary contains. Printed at the head of
 // every report and shown by the app as soon as a module is loaded, because a
