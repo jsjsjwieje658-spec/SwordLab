@@ -166,6 +166,24 @@ a separate, larger object (`Application/Dopamine/Jailbreak/DOJailbreaker.m:282`)
 SwordLab copied the arm64e line unconditionally, so on an A11 it wrote outside
 the credential.
 
+### The mechanism, which is the part worth knowing
+
+The transport does not write 8 bytes. `set_target_kaddr()` points the inpcb's
+ICMP6 filter slot at the target and the kernel copies `sizeof(struct
+icmp6_filter)` == 32 bytes, and then validates that buffer against the zone
+element containing it. The two device panics were byte-identical in this respect:
+
+| Panic | Object | Element size | Buffer | Window | Result |
+| --- | --- | --- | --- | --- | --- |
+| 15:24:03 | `...2c9810` | 0x90 | `...2c9890` = obj+0x80 | 0x80..0xa0 | overflows by 0x10 |
+| 15:48:49 | `...33a44850` | 0x90 | `...33a448d0` = obj+0x80 | 0x80..0xa0 | overflows by 0x10 |
+
+Unslid backtraces match exactly (`...782a7c4` zone_bound_check ← `...7825188` ←
+`...725c558` ← `...730a924` ← `...730ac7c` ← `...763a60c` ← `...7644378` ←
+`...76dd8a4` setsockopt), so the fault is in the transport's window, not in a
+race or a bad read. The correct window for the slot at `cred+0x88` is therefore
+`[cred+0x70, cred+0x90)`: 32 bytes that end exactly at the element boundary.
+
 ### What changed because of it
 
 - `resolve_label_geometry()` classifies the label at runtime from the distance

@@ -21,6 +21,9 @@ int sword_read_kernel(uint64_t address, void *buffer, size_t size);
 
 // Post-KRW, self-only helpers. These are intentionally limited to the
 // process that loaded the framework; there is no arbitrary-pid interface.
+// Identifies the escape logic revision compiled into the loaded module.
+const char *sword_support_build_id(void);
+
 int sword_post_get_caps(sword_post_caps_t *caps);
 int sword_post_inspect_self(char *report, size_t report_size);
 int sword_post_unsandbox_self(char *report, size_t report_size);

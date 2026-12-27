@@ -292,6 +292,16 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
     }
     self.activeModuleHandle = handle;
 
+    // Say which escape revision is installed before anything runs: a panic log
+    // cannot identify its own build, and guessing wastes a device reboot.
+    const char *(*buildIdFn)(void) = (const char *(*)(void))dlsym(
+        handle, "sword_support_build_id");
+    if (buildIdFn) {
+        const char *buildId = buildIdFn();
+        [self appendLog:[NSString stringWithFormat:@"[sword] escape build %@\n",
+                         buildId ? @(buildId) : @"(unknown)"]];
+    }
+
     exploit_init_fn exploit_init = (exploit_init_fn)dlsym(handle, "sword_run_exploit");
     if (!exploit_init) {
         fprintf(stderr, "[sword] sword_run_exploit symbol not found\n");
