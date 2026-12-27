@@ -253,6 +253,14 @@ int sword_device_supported(char *reason, size_t reason_size)
     return 1;
 }
 
+uint64_t task_self(void)
+{
+    // The full Dopamine helper resolves the kernel task address. The only
+    // standalone caller is the iOS 15 fallback, whose IPC-port lookup is not
+    // implemented here; returning the user Mach port keeps this path inert.
+    return (uint64_t)mach_task_self();
+}
+
 uint64_t task_get_ipc_port_kobject(uint64_t task, mach_port_t port)
 {
     (void)task;
