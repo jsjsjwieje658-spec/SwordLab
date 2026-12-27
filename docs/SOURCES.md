@@ -41,7 +41,14 @@ limited to standalone-app integration and failure handling:
 
 - `Support/SwordSupport.[ch]` implements the small subset of Dopamine's
   `gPrimitives`, `gSystemInfo`, KRW helper, offset, and abort interfaces used by
-  these two modules.
+  these two modules, plus the self-only post-KRW elevation path that mirrors
+  Dopamine's `-[DOJailbreaker elevatePrivileges]`.
+- `Support/SwordOffsets.[ch]` is new: a Darwin-version/chip offset table plus a
+  live-kernel prober that confirms or corrects each field (socket, inpcb,
+  protosw, thread, proc, proc_ro) from the running kernel and caches the result
+  per device. It is derived from the layout Dopamine hard-codes in
+  `BaseBin/libjailbreak/src/info.c` and from accessor/constructor evidence in
+  the XNU sources, and it has host tests in `Tests/test_sword_offsets.c`.
 - `Support/SwordBacktrace.c` supplies a no-op backtrace hook.
 - `Support/include/libjailbreak/*.h` are forwarding headers, not Dopamine's full
   libjailbreak.

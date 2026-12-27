@@ -29,7 +29,14 @@ typedef struct {
     uint64_t other[70];
 } kRegisterState;
 
+#if defined(__APPLE__)
 typedef void (^kernel_map_accessor)(void *ptr);
+#else
+// Blocks are an Apple extension. The host-side syntax check uses a plain
+// function-pointer stand-in so the header stays parseable by a non-clang
+// compiler; nothing on the iOS build path changes.
+typedef void (*kernel_map_accessor)(void *ptr);
+#endif
 
 struct kernel_primitives {
     int (*kreadbuf)(uint64_t kaddr, void *output, size_t size);
@@ -98,6 +105,10 @@ int sword_support_init(void);
 const char *sword_support_offsets_description(void);
 int sword_device_supported(char *reason, size_t reason_size);
 void sword_support_set_krw_socket(uint64_t socket_kaddr);
+// Publish both the KRW socket and its inpcb. The inpcb lets the offset prober
+// validate the inpcb-level fields directly; passing 0 restricts the probe to
+// the socket object.
+void sword_support_set_krw_socket_pair(uint64_t socket_kaddr, uint64_t pcb_kaddr);
 void sword_support_set_ppl_bypass_ready(int ready);
 
 uint64_t kread64(uint64_t va);

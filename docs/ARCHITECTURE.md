@@ -82,11 +82,15 @@ UIKit ViewController
   | dlsym("sword_run_exploit") -> "sword_get_kernel_info"
   |                           -> "sword_read_kernel"
   |                           -> "sword_post_run_protected"
-  |                              (VERIFY action, automatic)
+  |                              (INSPECT -> UNSANDBOX -> VERIFY, automatic)
   v
 framework-local standalone support
   - gPrimitives / gSystemInfo
-  - fixed offset table and staticBase
+  - version + chip offset table, then live-kernel offset discovery
+    (Support/SwordOffsets.c) with a per-device on-disk cache
+  - object-bounded kernel read/write wrappers
+    (sword_kread_bounded / sword_kwrite_bounded)
+  - Dopamine-style elevatePrivileges: ids -> MAC label slot -> platformize
   - bounded kernel-base scan
   - abort-to-error shim
   v
@@ -94,23 +98,26 @@ native exploit module (unchanged KRW core)
   v
 read kernel Mach-O magic at discovered kernel base
   v
-automatic read-only sandbox verification (no credential/label writes)
+self-only privilege elevation and out-of-container filesystem probe
 ```
 
 Each framework compiles its own copy of the compatibility layer. This avoids
 cross-framework symbol interposition and makes it explicit which module is
-being exercised. The app's one-button flow runs read-oriented verification
-helpers only; it does not expose an arbitrary-kernel-write or
-arbitrary-process API and does not automatically modify credentials or MAC
-labels. The low-level self-only write path is disabled after a zone-bound
-panic showed that 32-byte transport accesses cannot safely update an
-interior MAC-label slot. See `docs/PPL_UNSANDBOX.md` for details.
+being exercised. The one-button flow elevates only the calling process: it
+locates this process's own `ucred` through the KRW socket, clears the
+credential's uid/gid fields, sets the sandbox MAC-label slot, and verifies the
+result by reading the filesystem. It does not expose an arbitrary-kernel-write
+or arbitrary-process API.
+
+The escape path is documented in `docs/ESCAPE_FIX.md`; the remaining PPL/SPTM
+considerations are in `docs/PPL_UNSANDBOX.md`.
 
 The post-KRW actions run behind `sword_post_run_protected`, which turns a
 DarkSword socket-transport abort into an error result instead of allowing the
 app to terminate. Verification then reports UID/GID, `/var` listing, a
-`/var/tmp` create/write probe, and the kernel sandbox-label state when it can
-be read safely.
+`/var/tmp` create/write probe, `CS_PLATFORM_BINARY` from `csops`, and the
+kernel sandbox-label readback. Every write is undone by
+`SWORD_POST_ACTION_RESTORE` from a snapshot taken before the first write.
 
 The app does not load DarKSward files, open a web view, contact the loader's
 server, inject another process, install persistence, or modify system files.
