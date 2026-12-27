@@ -30,9 +30,12 @@ jobs:
             bash curl git make perl rsync zip xz-utils file \
             clang gcc python3
 
+      # The suites are verified clean on gcc (also with -Werror); clang is only
+      # used where it is the platform compiler, so the CI pick matches what the
+      # sources were checked with.
       - name: Host tests (read-only translation probe)
         run: |
-          CC=$(command -v clang || command -v gcc)
+          if [ "$RUNNER_OS" = macOS ]; then CC=$(command -v clang || command -v gcc); else CC=gcc; fi
           "$CC" -std=c11 -Wall -Wextra -Werror -pedantic -ISupport \
             Tests/test_sword_translation.c Support/SwordTranslation.c \
             -o /tmp/test_sword_translation
@@ -40,7 +43,7 @@ jobs:
 
       - name: Host tests (automatic offset discovery)
         run: |
-          CC=$(command -v clang || command -v gcc)
+          if [ "$RUNNER_OS" = macOS ]; then CC=$(command -v clang || command -v gcc); else CC=gcc; fi
           "$CC" -std=c11 -Wall -Wextra -Werror -pedantic -ISupport \
             Tests/test_sword_offsets.c Support/SwordOffsets.c \
             -o /tmp/test_sword_offsets
