@@ -202,6 +202,54 @@ The response is to stop guessing at all:
   else happens. The next report therefore carries the actual layout instead of a
   reboot.
 
+### Panic 4: the map itself crashed, and what that taught
+
+The `labelmap-3` build refused to write the label, and the device still rebooted
+with the identical signature (verified by UUID: DarkSword `9A4633A4…`, app
+`B74B27DF…`, both = the IPA handed out on 27/12 09:16):
+
+```
+zone bound checks: buffer 0xffffffde1b524ba0 of length 32 overflows object
+0xffffffde1b524b20 of size 144 in zone ...[cred]        (again: obj+0x80, length 0x20)
+```
+
+The fault was in the diagnostic, not in the escape: `dump_credential_map()` read
+16 bytes at each pointer it found, but **a read through this transport is also a
+32-byte window** (`getsockopt` copies `sizeof(struct icmp6_filter)` too, and the
+target is planted with the same `setsockopt`), so reading the label word from a
+neighbouring credential planted a window at `<cred>+0x80` - the same illegal
+access, reached through `kreadbuf` instead of `kwritebuf`.
+
+The rule this establishes, and which the code now enforces everywhere:
+
+> An address may only be used as a window start when `address + 32` stays inside
+> the zone element that owns it. Reads carry the same risk as writes.
+
+Consequences in `safemap-5`:
+
+- `dump_credential_map()` follows no pointers. It issues exactly three reads, each
+  confined to one element: `[cred-0x20, cred)`, `[cred, cred+0x90)` and
+  `[cred+0x90, cred+0x120)`.
+- `cred_element_probe()` replaces the old stride scan. It answers two questions
+  from those same bounded reads: does `*(cred+0x78) == cred+0x80` (the label is
+  embedded in *our* credential), and does the element at `cred+0x90` show the same
+  pattern (the 0x90 stride measured from the panic logs is confirmed live). Only
+  when the first is true does `g_label_proven` become 1; the unproven branch sets
+  the writable label extent to zero, which makes every slot accessor return
+  `-EINVAL` before touching memory.
+- Ownership is now checked before any write: uid/gid equality cannot prove a
+  credential is ours because every user app runs with the same ids, and the KRW
+  socket is taken from the inpcb list rather than from this process's fd table. The
+  report therefore prints `so_last_pid` next to `getpid()`, and if neither that nor
+  the validated proc chain identifies this process, the credential is marked
+  `UNOWNED, writes refused` and only the map is produced.
+
+That is also a candidate explanation for the whole saga: if the KRW socket belonged
+to another task, then `so_cred` was never our credential, the `+0x78` word was some
+other credential's `cr_label` (which is why it resolved to `<cred element>+0x80`
+rather than to `our cred+0x80`), and no amount of label-slot arithmetic could have
+unsandboxed this process.
+
 ### The mechanism, which is the part worth knowing
 
 The transport does not write 8 bytes. `set_target_kaddr()` points the inpcb's
