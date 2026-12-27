@@ -377,14 +377,15 @@ typedef int (*sword_post_report_fn)(char *report, size_t report_size);
                                               style:UIAlertActionStyleDestructive
                                             handler:^(__unused UIAlertAction *action) {
         [self runPostActionNamed:@"Unsandbox self"
-                          symbol:@"sword_post_unsandbox_self"];
+                          symbol:"sword_post_unsandbox_self"];
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)restoreTapped
 {
-    [self runPostActionNamed:@"Restore self" symbol:@"sword_post_restore_self"];
+    [self runPostActionNamed:@"Restore self"
+                      symbol:"sword_post_restore_self"];
 }
 
 - (void)runPostActionNamed:(NSString *)name symbol:(const char *)symbol
@@ -407,13 +408,23 @@ typedef int (*sword_post_report_fn)(char *report, size_t report_size);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         char report[4096] = {0};
         int result = action(report, sizeof(report));
+        size_t reportLength = strnlen(report, sizeof(report));
+        NSString *reportText = [[NSString alloc]
+            initWithBytes:report length:reportLength
+                 encoding:NSUTF8StringEncoding];
+        if (!reportText) {
+            reportText = [[NSString alloc]
+                initWithBytes:report length:reportLength
+                     encoding:NSISOLatin1StringEncoding];
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             self.postBusy = NO;
             [self setPostButtonsEnabled:YES];
             self.statusLabel.text = [NSString stringWithFormat:
                 @"%@ finished (%d)", name, result];
             [self appendLog:[NSString stringWithFormat:
-                @"\n=== %@ (result %d) ===\n%s\n", name, result, report]];
+                @"\n=== %@ (result %d) ===\n%@\n",
+                name, result, reportText ?: @""]];
         });
     });
 }
