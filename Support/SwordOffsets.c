@@ -294,17 +294,18 @@ static int read_ucred_shape(probe_ctx *ctx, uint64_t candidate,
     if (!is_kptr(candidate)) return 0;
     if ((candidate & 0xfffULL) + sizeof(cred) > 0x1000ULL) return 0;
     if (probe_read(ctx, candidate, cred, sizeof(cred)) != 0) return 0;
-    uint32_t cr_uid, cr_ruid, cr_svuid, cr_gid, cr_rgid, cr_svgid;
+    // Avoid cr_* identifiers: <sys/ucred.h> on the iPhoneOS SDK #defines cr_gid.
+    uint32_t seen_uid, seen_ruid, seen_svuid, seen_gid, seen_rgid, seen_svgid;
     uint64_t label;
-    memcpy(&cr_uid, cred + 0x18, 4);
-    memcpy(&cr_ruid, cred + 0x1c, 4);
-    memcpy(&cr_svuid, cred + 0x20, 4);
-    memcpy(&cr_gid, cred + 0x28, 4);
-    memcpy(&cr_rgid, cred + 0x68, 4);
-    memcpy(&cr_svgid, cred + 0x6c, 4);
+    memcpy(&seen_uid, cred + 0x18, 4);
+    memcpy(&seen_ruid, cred + 0x1c, 4);
+    memcpy(&seen_svuid, cred + 0x20, 4);
+    memcpy(&seen_gid, cred + 0x28, 4);
+    memcpy(&seen_rgid, cred + 0x68, 4);
+    memcpy(&seen_svgid, cred + 0x6c, 4);
     memcpy(&label, cred + 0x78, 8);
-    if (cr_uid != uid || cr_ruid != uid || cr_svuid != uid) return 0;
-    if (cr_gid != gid || cr_rgid != gid || cr_svgid != gid) return 0;
+    if (seen_uid != uid || seen_ruid != uid || seen_svuid != uid) return 0;
+    if (seen_gid != gid || seen_rgid != gid || seen_svgid != gid) return 0;
     return is_kptr(label);
 }
 

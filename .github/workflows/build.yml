@@ -14,76 +14,75 @@ concurrency:
 
 jobs:
   build:
-    name: iOS unsigned build
-    runs-on: macos-15
+    name: iOS build (Ubuntu + Theos)
+    runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      THEOS: ${{ github.workspace }}/theos
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Host-test read-only translation probe
+      - name: Install host dependencies
         run: |
-          clang -std=c11 -Wall -Wextra -Werror -pedantic -ISupport \
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bash curl git make perl rsync zip xz-utils file \
+            clang gcc python3
+
+      - name: Host tests (read-only translation probe)
+        run: |
+          CC=$(command -v clang || command -v gcc)
+          "$CC" -std=c11 -Wall -Wextra -Werror -pedantic -ISupport \
             Tests/test_sword_translation.c Support/SwordTranslation.c \
             -o /tmp/test_sword_translation
           /tmp/test_sword_translation
 
-      - name: Host-test automatic offset discovery
+      - name: Host tests (automatic offset discovery)
         run: |
-          clang -std=c11 -Wall -Wextra -Werror -pedantic -ISupport \
+          CC=$(command -v clang || command -v gcc)
+          "$CC" -std=c11 -Wall -Wextra -Werror -pedantic -ISupport \
             Tests/test_sword_offsets.c Support/SwordOffsets.c \
             -o /tmp/test_sword_offsets
           /tmp/test_sword_offsets
 
-      - name: Select latest stable Xcode
-        uses: maxim-lobanov/setup-xcode@v1
+      - name: Cache Theos, iOS toolchain and SDK
+        uses: actions/cache@v4
         with:
-          xcode-version: latest-stable
+          path: |
+            ${{ env.THEOS }}
+          key: theos-${{ runner.arch }}-${{ hashFiles('tools/setup-theos-toolchain.sh') }}
+          restore-keys: |
+            theos-${{ runner.arch }}-
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Provision Theos + iOS cross toolchain
+        run: bash tools/setup-theos-toolchain.sh
 
-      - name: Generate Xcode project
-        run: xcodegen generate --spec project.yml
+      - name: Build IPA
+        run: bash build_ipa.sh "$GITHUB_WORKSPACE/out" 2>&1 | tee build.log
 
-      - name: Build
-        run: |
-          set -o pipefail
-          xcodebuild \
-            -project SwordLab.xcodeproj \
-            -scheme SwordLab \
-            -configuration Debug \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            build 2>&1 | tee xcodebuild.log
-
-      - name: Package unsigned IPA
-        run: |
-          APP_PATH="build/Build/Products/Debug-iphoneos/SwordLab.app"
-          test -d "$APP_PATH"
-          rm -rf Payload SwordLab-unsigned.ipa
-          mkdir Payload
-          cp -R "$APP_PATH" Payload/SwordLab.app
-          zip -qry SwordLab-unsigned.ipa Payload
-          rm -rf Payload
-          ls -lh SwordLab-unsigned.ipa
-
-      - name: Upload build log
+      - name: Report build results
         if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: xcodebuild-log
-          path: xcodebuild.log
-          if-no-files-found: warn
+        run: |
+          echo "### Build result" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f out/SwordLab-unsigned.ipa ]; then
+            ls -lh out/SwordLab-unsigned.ipa | awk '{print "- IPA: `" $NF "` (" $5 ")", "- arch: arm64", "- modules: DarkSword, ClearSword"}' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- IPA was not produced; see the build log" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Upload unsigned IPA
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: SwordLab-unsigned
-          path: SwordLab-unsigned.ipa
+          path: out/SwordLab-unsigned.ipa
           if-no-files-found: error
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: warn

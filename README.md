@@ -60,14 +60,18 @@ filesystem probe; there are no extra buttons to press.
 
 ## Build
 
-CI first runs the host-side read-only translation and offset-discovery tests,
-then installs
-[XcodeGen](https://github.com/yonaskolb/XcodeGen), generates
-`SwordLab.xcodeproj`, builds the `SwordLab` scheme for a generic iOS device,
-and uploads `SwordLab-unsigned.ipa` plus the full compiler log.
+CI runs on **Ubuntu** and cross-compiles with Theos: `tools/setup-theos-toolchain.sh`
+installs Theos, the prebuilt Linux→iOS toolchain (clang 11 + ld64 + `ldid` +
+`lipo`/`otool`/`install_name_tool`) and a pruned `iPhoneOS*.sdk`; `build_ipa.sh`
+then builds the two exploit frameworks and the app from the Makefiles in
+`Exploits/*/Makefile` and `App/Makefile`, stages
+`Payload/SwordLab.app/{SwordLab,Info.plist,Frameworks/*.framework}`, signs each
+Mach-O with `ldid` (the app with `App/SwordLab.entitlements`) and uploads
+`SwordLab-unsigned.ipa` plus the log. Before any of that the two host test suites
+run.
 
-Both test suites use a mocked kernel address space and require only a C
-compiler; they do not access a device or perform a kernel write:
+Both host test suites use a mocked kernel address space and need only a C
+compiler; they do not touch a device and perform no kernel write:
 
 ```sh
 clang -std=c11 -Wall -Wextra -Werror -pedantic -ISupport \
@@ -81,11 +85,20 @@ clang -std=c11 -Wall -Wextra -Werror -pedantic -ISupport \
 /tmp/test_sword_offsets
 ```
 
-The offset test builds a synthetic `socket`/`inpcb`/`protosw`/`thread`/`proc`/
-`ucred` layout in memory twice — once at the offsets the table predicts and once
-with every field moved — and asserts the prober recovers each one.
+To build the IPA locally on Linux:
 
-To reproduce locally on macOS:
+```sh
+export THEOS=$HOME/theos
+bash tools/setup-theos-toolchain.sh   # theos + toolchain + SDK, cached under $THEOS
+bash build_ipa.sh ./out               # -> out/SwordLab-unsigned.ipa
+```
+
+The Makefiles build an **arm64** slice only. The toolchain's clang is LLVM 11,
+which predates the final arm64e ABI and warns when it links arm64e objects; an
+arm64 binary loads on every A11-A18 device, which is the range this harness
+targets.
+
+`project.yml` remains for Xcode users on macOS:
 
 ```sh
 brew install xcodegen
@@ -96,6 +109,24 @@ xcodebuild -project SwordLab.xcodeproj -scheme SwordLab \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
   build
 ```
+
+### Portability notes the Linux build forced
+
+These three are why the Theos build is worth having in CI: a plain
+`xcodebuild` run hides them behind Xcode's fuller SDK and header set.
+
+- `<sys/ucred.h>` on the iPhoneOS SDK `#define`s `cr_gid` (as `cr_groups[0]`),
+  so a local variable named `cr_gid` does not compile. The credential field
+  readers now use `seen_*` names.
+- The pruned SDK ships neither `<sys/fileport.h>` nor `<xpc/xpc.h>`. The fileport
+  entry points are declared behind `__has_include`, and the unused xpc import is
+  conditional.
+- `@available`/`__builtin_available` compile down to a call to
+  `___isOSVersionAtLeast`, which this SDK does not export, so linking fails. All
+  version gates now use `sword_support_darwin_at_least()`, which reads
+  `kern.osrelease`. That is also the more correct test: the kernel structures
+  depend on the Darwin version, and the old `@available(iOS 19.0, *)` branch
+  could never be true.
 
 ## Analysis documents
 
@@ -120,6 +151,10 @@ Support/                 small libjailbreak-compatible KRW/offset layer,
 Tests/                   host-only mocked translation and offset tests
 Exploits/DarkSword/      Dopamine native DarkSword module + test exports
 Exploits/ClearSword/     Dopamine native ClearSword module + test exports
+Makefile             recursive build wrapper
+*/Makefile           Theos build targets (frameworks + app)
+build_ipa.sh             stage + ldid-sign + package the IPA
+tools/                   Linux toolchain provisioning for CI
 docs/                    source analysis and provenance
 .github/workflows/       unsigned iOS build
 ```

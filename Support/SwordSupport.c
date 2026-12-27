@@ -266,6 +266,32 @@ int sword_support_init(void)
     return 0;
 }
 
+int sword_support_darwin_at_least(unsigned major, unsigned minor,
+                                  unsigned patch)
+{
+    // Kernel-layout gate. This deliberately reads kern.osrelease rather than
+    // using @available()/__builtin_available(): those ask libSystem for the
+    // userland version, which (a) is not what the kernel structures depend on
+    // and (b) pulls in the ___isOSVersionAtLeast helper that the pruned iOS SDK
+    // releases published by Theos do not export, so the link fails.
+    static int cached_major = -1, cached_minor = -1, cached_patch = -1;
+    if (cached_major < 0) {
+        struct utsname name;
+        unsigned m = 0, n = 0, p = 0;
+        if (uname(&name) == 0 && sscanf(name.release, "%u.%u.%u", &m, &n, &p) >= 1) {
+            cached_major = (int)m;
+            cached_minor = (int)n;
+            cached_patch = (int)p;
+        } else {
+            cached_major = 0;
+            cached_minor = 0;
+            cached_patch = 0;
+        }
+    }
+    return version_at_least((unsigned)cached_major, (unsigned)cached_minor,
+                            (unsigned)cached_patch, major, minor, patch);
+}
+
 const char *sword_support_offsets_description(void)
 {
     return g_offsets_description;
@@ -899,20 +925,22 @@ static int ucred_shape_matches(uint64_t candidate, uint32_t uid, uint32_t gid,
                             UCRED_SIZE) != 0) {
         return 0;
     }
-    uint32_t cr_uid = read_le32(cred + UCRED_OFF_UID);
-    uint32_t cr_ruid = read_le32(cred + UCRED_OFF_RUID);
-    uint32_t cr_svuid = read_le32(cred + UCRED_OFF_SVUID);
-    uint32_t cr_gid = read_le32(cred + UCRED_OFF_GROUPS);
-    uint32_t cr_rgid = read_le32(cred + UCRED_OFF_RGID);
-    uint32_t cr_svgid = read_le32(cred + UCRED_OFF_SVGID);
+    // Not named cr_uid/cr_gid: <sys/ucred.h> defines cr_gid as cr_groups[0] and
+    // cr_uid as a field accessor, so those identifiers are macros here.
+    uint32_t seen_uid = read_le32(cred + UCRED_OFF_UID);
+    uint32_t seen_ruid = read_le32(cred + UCRED_OFF_RUID);
+    uint32_t seen_svuid = read_le32(cred + UCRED_OFF_SVUID);
+    uint32_t seen_gid = read_le32(cred + UCRED_OFF_GROUPS);
+    uint32_t seen_rgid = read_le32(cred + UCRED_OFF_RGID);
+    uint32_t seen_svgid = read_le32(cred + UCRED_OFF_SVGID);
     uint64_t label = 0;
     memcpy(&label, cred + UCRED_OFF_LABEL, sizeof(label));
     label = UNSIGN_PTR(label);
 
-    if (cr_uid != uid || cr_ruid != uid || cr_svuid != uid) {
+    if (seen_uid != uid || seen_ruid != uid || seen_svuid != uid) {
         return 0;
     }
-    if (cr_gid != gid || cr_rgid != gid || cr_svgid != gid) {
+    if (seen_gid != gid || seen_rgid != gid || seen_svgid != gid) {
         return 0;
     }
     if (!is_kernel_pointer(label)) {

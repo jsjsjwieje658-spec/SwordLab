@@ -102,6 +102,11 @@ extern sword_system_info_t gSystemInfo;
 // exploits. Returns 0 on success and -1 when the running Darwin version is
 // outside the table.
 int sword_support_init(void);
+// Darwin-version gate for kernel-layout decisions, read straight from
+// kern.osrelease. iOS release -> Darwin major: 15 -> 21, 16 -> 22, 17 -> 23,
+// 18 -> 24, 26 -> 25.
+int sword_support_darwin_at_least(unsigned major, unsigned minor,
+                                  unsigned patch);
 const char *sword_support_offsets_description(void);
 int sword_device_supported(char *reason, size_t reason_size);
 void sword_support_set_krw_socket(uint64_t socket_kaddr);

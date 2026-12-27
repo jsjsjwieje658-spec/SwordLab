@@ -7,3 +7,8 @@ Payload/
 *.ipa
 *.log
 .env
+# Theos build output and the Linux CI toolchain checkout
+.theos/
+out/
+theos/
+*.o
