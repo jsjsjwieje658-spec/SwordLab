@@ -1,4 +1,5 @@
 #include "SwordSupport.h"
+#include "SwordExports.h"
 
 #include <mach/machine.h>
 #include <pthread.h>
@@ -43,6 +44,43 @@ int sword_call_protected(sword_exploit_init_fn fn, const char *flavor)
     }
     g_abort_jmp_active = 1;
     int result = fn(flavor);
+    g_abort_jmp_active = 0;
+    return result;
+}
+
+int sword_post_run_protected(int action, char *report, size_t report_size)
+{
+    int (*fn)(char *, size_t) = NULL;
+    switch (action) {
+        case SWORD_POST_ACTION_INSPECT:
+            fn = sword_post_inspect_self;
+            break;
+        case SWORD_POST_ACTION_UNSANDBOX:
+            fn = sword_post_unsandbox_self;
+            break;
+        case SWORD_POST_ACTION_RESTORE:
+            fn = sword_post_restore_self;
+            break;
+        case SWORD_POST_ACTION_VERIFY:
+            fn = sword_post_verify_self;
+            break;
+        default:
+            return -1;
+    }
+
+    g_abort_thread = pthread_self();
+    if (setjmp(g_abort_jmp) != 0) {
+        g_abort_jmp_active = 0;
+        if (report && report_size > 0) {
+            size_t used = strnlen(report, report_size - 1);
+            snprintf(report + used, report_size - used,
+                     "\n[!] KRW transport aborted this post-KRW action. "
+                     "The app is still running; no success is claimed.\n");
+        }
+        return -1000;
+    }
+    g_abort_jmp_active = 1;
+    int result = fn(report, report_size);
     g_abort_jmp_active = 0;
     return result;
 }
@@ -288,8 +326,6 @@ uint64_t task_get_ipc_port_kobject(uint64_t task, mach_port_t port)
 
 #include <dirent.h>
 #include <stdarg.h>
-
-#include "SwordExports.h"
 
 #define UCRED_SIZE                 0x80
 #define UCRED_OFF_UID              0x18
@@ -567,6 +603,76 @@ int sword_post_inspect_self(char *report, size_t report_size)
                   can_list_var() ? "yes" : "no",
                   caps.can_attempt_post_exploitation ? "no" : "yes");
     return 0;
+}
+
+int sword_post_verify_self(char *report, size_t report_size)
+{
+    if (!report || report_size == 0) {
+        return -1;
+    }
+    report[0] = '\0';
+
+    int root_ids = getuid() == 0 && geteuid() == 0 &&
+                   getgid() == 0 && getegid() == 0;
+    int var_read = can_list_var();
+    int var_write = can_write_var_tmp();
+
+    report_append(report, report_size,
+                  "uid=%u euid=%u gid=%u egid=%u\n"
+                  "root ids: %s\n"
+                  "/var list: %s\n"
+                  "/var/tmp create+write: %s\n",
+                  getuid(), geteuid(), getgid(), getegid(),
+                  root_ids ? "yes" : "no",
+                  var_read ? "yes" : "no",
+                  var_write ? "yes" : "no");
+
+    int ucred_found = 0;
+    int label_clear = 0;
+    uint64_t ucred = 0, label = 0;
+    if (find_self_ucred(&ucred, &label, NULL, report, report_size) == 0) {
+        ucred_found = 1;
+        uint64_t slot = kread64(label + MAC_LABEL_OFF_SANDBOX_SLOT);
+        label_clear = slot == UINT64_MAX;
+        report_append(report, report_size,
+                      "sandbox label slot: %#llx (%s)\n",
+                      (unsigned long long)slot,
+                      label_clear ? "cleared" : "not cleared");
+    }
+    else {
+        report_append(report, report_size,
+                      "Kernel credential/label check unavailable.\n");
+    }
+
+    int flags = 0;
+    if (ucred_found) flags |= SWORD_VERIFY_UCRED_FOUND;
+    if (root_ids) flags |= SWORD_VERIFY_ROOT_IDS;
+    if (var_read) flags |= SWORD_VERIFY_VAR_READ;
+    if (var_write) flags |= SWORD_VERIFY_VAR_WRITE;
+    if (label_clear) flags |= SWORD_VERIFY_LABEL_CLEAR;
+
+    if (root_ids && var_read && var_write && label_clear) {
+        report_append(report, report_size,
+                      "VERDICT: root ids, filesystem access and sandbox "
+                      "label all indicate unsandbox.\n");
+    }
+    else if (root_ids && var_read && var_write) {
+        report_append(report, report_size,
+                      "VERDICT: root ids and filesystem access indicate "
+                      "escape, but the kernel label check was unavailable "
+                      "or did not match this build's method.\n");
+    }
+    else if (!root_ids && !var_read && !var_write) {
+        report_append(report, report_size,
+                      "VERDICT: still sandboxed (uid/gid and filesystem "
+                      "checks did not change).\n");
+    }
+    else {
+        report_append(report, report_size,
+                      "VERDICT: partial or unexpected state; do not treat "
+                      "this as a verified unsandbox.\n");
+    }
+    return flags;
 }
 
 static int restore_ucred_windows(char *report, size_t report_size)

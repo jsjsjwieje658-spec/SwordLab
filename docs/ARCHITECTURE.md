@@ -81,9 +81,8 @@ UIKit ViewController
   |
   | dlsym("sword_run_exploit") -> "sword_get_kernel_info"
   |                           -> "sword_read_kernel"
-  |                           -> "sword_post_inspect_self"
-  |                           -> "sword_post_unsandbox_self"
-  |                           -> "sword_post_restore_self"
+  |                           -> "sword_post_run_protected"
+  |                              (VERIFY action, automatic)
   v
 framework-local standalone support
   - gPrimitives / gSystemInfo
@@ -95,16 +94,22 @@ native exploit module (unchanged KRW core)
   v
 read kernel Mach-O magic at discovered kernel base
   v
-optional manual post-KRW self inspection / root+unsandbox probe / restore
+automatic read-only sandbox verification (no credential/label writes)
 ```
 
 Each framework compiles its own copy of the compatibility layer. This avoids
 cross-framework symbol interposition and makes it explicit which module is
-being exercised. The app exports only read-oriented verification helpers; it
-does not expose an arbitrary kernel-write or arbitrary-process API. A manual,
-self-only post-KRW experiment can inspect the app's credential and, on non-PPL
-arm64 devices, perform a reversible root/unsandbox probe. See
-`docs/PPL_UNSANDBOX.md` for the PPL gate and safety boundary.
+being exercised. The app's one-button flow runs read-oriented verification
+helpers only; it does not expose an arbitrary-kernel-write or
+arbitrary-process API and does not automatically modify credentials or MAC
+labels. Low-level self-only write helpers remain hard-gated and are not called
+by the UI. See `docs/PPL_UNSANDBOX.md` for the PPL gate and safety boundary.
+
+The post-KRW actions run behind `sword_post_run_protected`, which turns a
+DarkSword socket-transport abort into an error result instead of allowing the
+app to terminate. Verification then reports UID/GID, `/var` listing, a
+`/var/tmp` create/write probe, and the kernel sandbox-label state when it can
+be read safely.
 
 The app does not load DarKSward files, open a web view, contact the loader's
 server, inject another process, install persistence, or modify system files.

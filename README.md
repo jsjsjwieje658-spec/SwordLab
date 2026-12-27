@@ -7,15 +7,17 @@ servers, credential collection, or persistence.
 The app has one selector, one **Run Exploit** button, a scrollable log, and a
 **Copy All** button. Each launch permits one run. The result is verified by
 reading the kernel Mach-O magic through the primitives installed by the chosen
-module.
+module. After KRW verification, read-only credential/sandbox checks run
+automatically; there are no extra buttons to press.
 
 ## Important scope
 
 - Use only on hardware you own or are explicitly authorized to test.
 - These exploits can panic or reboot the device. Keep a backup and expect
   unstable behavior.
-- This is a research harness, not an installer. It now also contains a
-  self-only, manual post-KRW root/unsandbox experiment; see
+- This is a research harness, not an installer. The one-button flow does not
+  modify credentials or sandbox labels. Low-level self-only post-KRW write
+  helpers are not exposed by the UI or run automatically; see
   `docs/PPL_UNSANDBOX.md`. It has no persistence or arbitrary-process API.
 - The native snapshots in this repository do not implement the A18 path
   (`pe_v2` is a stub in both modules). The runner refuses `iPhone17,*` and
@@ -29,10 +31,12 @@ module.
   test path.
 - The IPA produced by CI is intentionally **unsigned**. It must be signed with
   suitable entitlements before installation.
-- PPL is not bypassed by this build. The self-only write path is enabled on
-  non-PPL arm64 devices; arm64e devices require a separate, target-specific
-  PPL/SPTM backend with physical write. The app reports this instead of
-  attempting a direct write to protected credential storage.
+- PPL is not bypassed by this build. The automatic post-KRW checks are
+  read-only. Any low-level write helper is hard-gated on arm64e and is not
+  invoked by the one-button flow.
+- A KRW socket transport failure during a post-KRW check is caught by a
+  protected runner. The app stays alive and reports that the check was aborted
+  instead of claiming success.
 
 ## Build
 
@@ -61,7 +65,7 @@ xcodebuild -project SwordLab.xcodeproj -scheme SwordLab \
 - `docs/JAVASCRIPT_ANALYSIS.md` — static map of the DarKSward JavaScript
   stages. It is analysis only; none of those files are bundled or executed.
 - `docs/PPL_UNSANDBOX.md` — why KRW success is not an unsandbox, the PPL vs.
-  sandbox distinction, and the self-only post-KRW implementation/gates.
+  sandbox distinction, automatic verification, and the low-level write gates.
 
 ## Layout
 

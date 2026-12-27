@@ -28,8 +28,8 @@ Consequently:
 
 ## What the app implements now
 
-The frameworks publish their own KRW socket address. The app's **Inspect Self**
-action performs read-only discovery:
+The frameworks publish their own KRW socket address. After KRW verification,
+the one-button UI automatically performs read-only discovery and verification:
 
 1. Find `so_cred` on the socket owned by this process. The offset is derived
    from the already versioned `so_usecount` offset (for iOS 16 it is `0x1e0`;
@@ -37,10 +37,19 @@ action performs read-only discovery:
    credential pointer). A bounded scan is available for unexpected layouts.
 2. Require the candidate credential's uid/ruid/svuid/gid/rgid/svgid and MAC
    label to match the calling process.
-3. Print the addresses and current `/var` accessibility. No writes occur.
+3. Read the sandbox label slot without modifying it.
+4. Report UID/GID, `/var` listing, and a `/var/tmp` create/write probe. The
+   write probe only writes a temporary file when the OS permits it; it is not
+   a kernel write.
+5. Print a verdict: still sandboxed, root+unsandbox indicated, or partial /
+   unexpected. A missing label read never counts as success.
 
-**Unsandbox Self** is a separate, confirmed action. On a non-PPL arm64 device
-it:
+All post-KRW actions go through `sword_post_run_protected`. If DarkSword's
+socket transport hits its fatal `setsockopt` path, the protected runner returns
+an error and the app remains alive instead of exiting.
+
+The low-level self-only write helpers are not exposed by the one-button UI and
+are not invoked automatically. On a non-PPL arm64 device they would:
 
 1. Backs up the relevant `ucred` windows and sandbox label slot.
 2. Writes only the POSIX uid/gid fields in the `ucred+0x18..0x37` and
@@ -51,10 +60,11 @@ it:
 5. Verifies `/var` listing and creates a temporary file in `/var/tmp`.
 6. Leaves the state active until **Restore** is pressed or the app exits.
 
-The write path is refused on arm64e unless a target-specific PPL/SPTM backend
-calls `sword_support_set_ppl_bypass_ready(1)` and supplies a write primitive
-that is valid for read-only kernel allocations. The current repository does not
-contain such a backend, so this is a hard gate, not a simulated success.
+The low-level write path is refused on arm64e unless a target-specific
+PPL/SPTM backend calls `sword_support_set_ppl_bypass_ready(1)` and supplies a
+write primitive that is valid for read-only kernel allocations. The current
+repository does not contain such a backend, so this is a hard gate, not a
+simulated success.
 
 ## Why there is no universal "PPL bypass for higher iOS"
 
