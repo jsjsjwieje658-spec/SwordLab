@@ -318,23 +318,42 @@ static void test_unreadable_memory_fails_closed(void)
     CHECK(!rt.proc_found);
 }
 
-static void test_cache_api_is_inert_off_target(void)
+static void test_cache_round_trip(void)
 {
     sword_offset_env_t env;
-    sword_offset_set_t s;
+    sword_offset_set_t s, back;
     int hit = 1;
-    char why[128];
-    memset(&env, 0, sizeof(env));
-    memset(&s, 0, sizeof(s));
-    env.darwin_major = 22;
-    env.darwin_minor = 6;
-    snprintf(env.machine, sizeof(env.machine), "iPhone10,5");
+    char why[128] = {0};
+    make_env(&env);
+    CHECK(sword_offsets_select(&env, &s, why, sizeof(why)) == 0);
 
-    // On a non-Apple host there is no Darwin temp directory, so both calls must
-    // report "unavailable" rather than pretend a cache was read.
+#if defined(__APPLE__)
+    // On the CI macOS runner the Darwin temp directory exists, so the cache is
+    // a real round trip: what the prober resolved must come back unchanged.
+    CHECK(sword_offsets_cache_store(&env, &s) == 0);
+    memset(&back, 0, sizeof(back));
+    hit = 0;
+    CHECK(sword_offsets_cache_load(&env, &back, &hit, why, sizeof(why)) == 0);
+    CHECK(hit == 1);
+    CHECK(back.socket_usecount == s.socket_usecount);
+    CHECK(back.socket_cred == s.socket_cred);
+    CHECK(back.socket_last_pid == s.socket_last_pid);
+    CHECK(back.socket_background_thread == s.socket_background_thread);
+    CHECK(back.inpcb_icmp6filt == s.inpcb_icmp6filt);
+    CHECK(back.proc_ro_ucred == s.proc_ro_ucred);
+    CHECK(back.proc_svuid == s.proc_svuid);
+    CHECK(back.kalloc_type_view_kt_zv_zv_name ==
+          s.kalloc_type_view_kt_zv_zv_name);
+    // static_base is deliberately not cached; the caller restores it.
+    CHECK(back.static_base == 0);
+#else
+    // Off target there is no Darwin temp directory, so both calls must report
+    // "unavailable" rather than pretend a cache was read.
     CHECK(sword_offsets_cache_store(&env, &s) == -1);
-    CHECK(sword_offsets_cache_load(&env, &s, &hit, why, sizeof(why)) == -1);
+    memset(&back, 0, sizeof(back));
+    CHECK(sword_offsets_cache_load(&env, &back, &hit, why, sizeof(why)) == -1);
     CHECK(hit == 0);
+#endif
 }
 
 static void test_describe_reports_fields(void)
@@ -365,7 +384,7 @@ int main(void)
     test_probe_finds_shifted_layout();
     test_probe_confirms_known_layout();
     test_unreadable_memory_fails_closed();
-    test_cache_api_is_inert_off_target();
+    test_cache_round_trip();
     test_describe_reports_fields();
 
     free(g_blob);
