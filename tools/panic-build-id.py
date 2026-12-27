@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Identify which build produced a kernel panic log.
+"""Identify which build produced a kernel panic log, and what it was running.
+
+Exit codes: 0 always (informational).
 
 A panic cannot say which IPA ran, and guessing costs a device reboot. Every
 Mach-O carries an LC_UUID, a panic log lists the UUID of each image loaded by the
@@ -56,6 +58,29 @@ def panic_images(path: Path):
     return pid, name, sorted(set(seen))
 
 
+def text_symbols(binary):
+    """Sorted (address, name) pairs from nm -n, or an empty list."""
+    result = subprocess.run([OTOOL.replace("otool", "nm"), "-n", binary],
+                            capture_output=True, text=True)
+    symbols = []
+    for line in result.stdout.splitlines():
+        match = re.match(r"([0-9a-f]+)\s+[tT]\s+(\S+)", line)
+        if match:
+            symbols.append((int(match.group(1), 16), match.group(2)))
+    return symbols
+
+
+def symbolize(symbols, offset):
+    """Function containing a module offset, the way lldb would print it."""
+    best = None
+    for addr, name in symbols:
+        if addr <= offset:
+            best = (addr, name)
+        elif best:
+            break
+    return f"{best[1].lstrip('_')}+0x{offset - best[0]:x}" if best else f"0x{offset:x}"
+
+
 def ipa_uuids(path: Path):
     global OTOOL
     if OTOOL is None:
@@ -103,15 +128,39 @@ def main(argv):
         else:
             panics.append(path)
     table = {}
+    symbols = {}
     for candidate in candidates:
         for uuid, where in ipa_uuids(candidate).items():
             table[uuid] = f"{candidate.name}:{where}"
+            if where not in symbols:
+                symbols[where] = text_symbols(where)
     for panic in panics:
         pid, name, images = panic_images(panic)
         print(f"== {panic.name}: panicked process {name} (pid {pid})")
         for uuid, load, module in images:
             hit = table.get(uuid)
             print(f"   image[{module}] {uuid} load={load:#x} -> {hit or 'no candidate matched'}")
+        # Kernel frames are identical across these panics, so the userland frames
+        # are the only ones that say which of our functions ran. Resolve them.
+        raw = panic.read_text(errors="replace")
+        body = json.loads(raw.split("\n", 1)[1])
+        all_images = body.get("binaryImages", [])
+        proc = body.get("processByPid", {}).get(pid, {})
+        for tid, thread in proc.get("threadById", {}).items():
+            frames = thread.get("userFrames") or []
+            named = []
+            for module, offset in frames:
+                if module >= len(all_images):
+                    continue
+                uuid = all_images[module][0].upper()
+                where = table.get(uuid)
+                if not where or ":" not in where:
+                    continue
+                named.append(symbolize(symbols.get(where.split(":", 1)[1], []), offset))
+            if len(named) > 3:
+                print(f"   thread {tid} call chain (outer -> inner):")
+                for entry in list(reversed(named))[:16]:
+                    print(f"     {entry}")
     return 0
 
 

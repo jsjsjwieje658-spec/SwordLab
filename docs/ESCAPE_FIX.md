@@ -212,9 +212,9 @@ zone bound checks: buffer <object>+0x80 of length 32 overflows object <object>
 ```
 
 Each build was identified by `LC_UUID` (app `30865E30`/`1D3AC792`/`B74B27DF`,
-DarkSword `8659BA72`/`19BB3740`/`E740BFE0`/`9A4633A4`/`64719491`), and each
-DarkSword module offset in the backtrace was then resolved against the artifact
-that produced it with `nm -n`. All five symbolize to one path:
+DarkSword `8659BA72`/`19BB3740`/`E740BFE0`/`9A4633A4`/`64719491`), and the
+DarkSword module offsets were resolved against that same artifact - `nm -n` for the
+function table - which `tools/panic-build-id.py` now does in one step: All five symbolize to one path:
 
 ```
 sword_post_run_protected
