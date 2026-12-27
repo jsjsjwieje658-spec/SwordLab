@@ -1652,17 +1652,30 @@ static void test_write_class(char *report, size_t report_size)
             persist_report(report, report_size);
             continue;
         }
-        int wr = kwritebuf(cases[i].win, win, TRANSPORT_WINDOW);
+        // Two source buffers for the same bytes. EFAULT is the error copyin returns
+        // when the *user* pointer is bad, so repeating the identical write from a
+        // malloc'd buffer separates that from a rejected kernel destination.
+        uint8_t heap[TRANSPORT_WINDOW];
+        uint8_t *hp = malloc(TRANSPORT_WINDOW);
+        memcpy(heap, win, TRANSPORT_WINDOW);
+        int wr_stack = hp ? -1 : kwritebuf(cases[i].win, win, TRANSPORT_WINDOW);
+        if (hp) {
+            memcpy(hp, win, TRANSPORT_WINDOW);
+            wr_stack = kwritebuf(cases[i].win, hp, TRANSPORT_WINDOW);
+        }
         uint8_t chk[TRANSPORT_WINDOW];
         memset(chk, 0, sizeof(chk));
         int rr = sword_kread_bounded(cases[i].win, chk, TRANSPORT_WINDOW,
                                      cases[i].base, cases[i].size);
         report_append(report, report_size,
-                      "  %s: window %#llx kwritebuf=%d readback=%s\n", cases[i].name,
-                      (unsigned long long)cases[i].win, wr,
+                      "  %s: window %#llx kwritebuf(heap src)=%d readback=%s\n",
+                      cases[i].name, (unsigned long long)cases[i].win, wr_stack,
                       rr != 0 ? "read failed" :
                       (memcmp(win, chk, TRANSPORT_WINDOW) == 0 ? "identical"
                                                               : "DIFFERENT"));
+        if (hp) {
+            free(hp);
+        }
         persist_report(report, report_size);
     }
     // Prove the read primitive survived the setsockopt calls: the plant must still
