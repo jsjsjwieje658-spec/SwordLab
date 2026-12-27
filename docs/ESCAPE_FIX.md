@@ -509,6 +509,49 @@ What the probe does not claim: that a result there says anything about the crede
 The refusal pattern so far is region-shaped (`0xffffffde...` refuses; `0xffffffdf` and
 `0xffffffe0` accept), and kernel image addresses are a third case that had never been measured.
 
+## The route this log actually points at, and what has to be measured first
+
+Reading the credential map again with the write map in hand:
+
+```
+--- our credential element zone-aligned base 0xffffffdee71ea110 ---
+  +00: 0xffffffe0b3ebcf80      <- ucred hash-chain neighbour
+  +08: 0
+  +10: 0x8f                    <- cr_ref, moves between actions
+...
++0144: 0xffffffe0b3ebed40      <- the same field in the next element
+```
+
+`ucred.cr_list` (`+0x00`/`+0x08`) points at other ucreds, and those live at `0xffffffe0b3eb...`
+- the region this transport **can** write, not the `0xffffffde...` region it refuses. Our own
+ucred is in the refused part. So ucred objects exist in writable memory; it is only *ours* that
+is not reachable by a copy.
+
+That makes a third route worth measuring, and it needs no code execution, no gadget and no ROP:
+
+1. Build a fake `struct ucred` **inside our own socket object** - writable, address known, and
+   the spray leaves about 22528 x 0x300 bytes of it. Every field is one this project has now
+   measured on live data (`cr_ref +0x10`, `cr_uid +0x18`, `cr_ruid +0x1c`, `cr_svuid +0x20`,
+   `cr_groups +0x28`, `cr_label +0x78`), and the fake label can sit alongside it with its slots
+   already set to what Dopamine writes by hand (`mac_label_set(..., 0, -1)`, `kernel.c:220-229`).
+   Unlike the real objects, this memory is ours to write with a copy - already proven.
+2. Then only **one** pointer has to change: the `p_ucred`/`proc_ro.ucred` of our own process.
+   That is a single store in a zone that has never been measured, so before anything else it has
+   to be measured the same way the socket zone was: a value-changing write, read back, restored,
+   with the real `errno` reported.
+3. To get the `proc` address: `task_get_ipc_port_kobject(mach_task_self(), ...)` already exists in
+   DarkSword (`DarkSword.m:692`, used for the IOSurface port), so the `task` kaddr is reachable,
+   and `task->task_proc` gives `proc`. Both must be confirmed against live values the way
+   `socket.cred` and `ucred` were - `p_flag` at `proc+0x454` and `pid` at `proc+0x68` are
+   available for exactly that check.
+
+Why this is worth more than the protosw route right now: every step is either already proven
+(socket/inpcb stores land) or fails softly (a refused store returns EFAULT, as it has every
+time so far), whereas a hijacked function pointer that jumps to the wrong address is a reboot.
+The protosw work in `linkedit-15` is what decides whether that risk is ever needed - if kernel
+`__DATA` turns out to be writable, editing the real protosw is enough to make Dopamine's
+`kcall(mac_label_set)` fallback reachable.
+
 ## ksym-14: the classifier in protosw-13b was wrong, and four kernel functions were reported as data
 
 The `protosw-13b` log from the device reads:
