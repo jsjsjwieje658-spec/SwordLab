@@ -15,10 +15,11 @@ automatically; there are no extra buttons to press.
 - Use only on hardware you own or are explicitly authorized to test.
 - These exploits can panic or reboot the device. Keep a backup and expect
   unstable behavior.
-- This is a research harness, not an installer. The one-button flow does not
-  modify credentials or sandbox labels. The low-level self-only post-KRW
-  write path is disabled; see `docs/PPL_UNSANDBOX.md`. It has no persistence
-  or arbitrary-process API.
+- This is a research harness, not an installer. The one-button flow performs a
+  **self-only** root + unsandbox write on arm64 (or when a PPL/SPTM backend is
+  ready); it does not modify other processes' credentials or labels. See
+  `docs/PPL_UNSANDBOX.md` for the capability gate and the transport-safe
+  read/write method. It has no persistence or arbitrary-process API.
 - The native snapshots in this repository do not implement the A18 path
   (`pe_v2` is a stub in both modules). The runner refuses `iPhone17,*` and
   newer model identifiers instead of entering an incomplete path.
@@ -31,8 +32,18 @@ automatically; there are no extra buttons to press.
   test path.
 - The IPA produced by CI is intentionally **unsigned**. It must be signed with
   suitable entitlements before installation.
-- PPL is not bypassed by this build. The automatic post-KRW checks are
-  read-only, and the low-level credential/label write path is disabled.
+- PPL is not bypassed by this build. On **arm64** (A11 / iPhone 8 and similar,
+  no PPL) the one-button flow now performs a **self-only root + unsandbox
+  write** to this process's own credential and MAC-label slot: it requires the
+  device to be arm64 or for a PPL/SPTM backend to have marked itself ready
+  (see `sword_post_get_caps`). All MAC-label accesses are transport-safe —
+  the whole 32-byte label zone object is read/written from its base rather
+  than as a blind 8-byte interior write (which previously tripped zone-bound
+  panics). On arm64e without a PPL/SPTM backend the write is reported as
+  unavailable and the app stops, rather than claiming success.
+- The escape is **self-only**: there is no arbitrary-pid interface, no
+  launchd/hook patching, no system-file modification, and no persistence. Use
+  the Restore path to revert the credential/label windows before relaunching.
 - A KRW socket transport failure during a post-KRW check is caught by a
   protected runner. The app stays alive and reports that the check was aborted
   instead of claiming success.

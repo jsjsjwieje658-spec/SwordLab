@@ -251,7 +251,7 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
         int result = [self runExploitNamed:moduleName];
         dispatch_async(dispatch_get_main_queue(), ^{
             if (result == 0) {
-                self.statusLabel.text = @"KRW verified — checking sandbox…";
+                self.statusLabel.text = @"KRW verified — escaping sandbox…";
                 [self runAutomaticPostChecks];
             }
             else {
@@ -370,11 +370,19 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
 
     self.postBusy = YES;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        char report[8192] = {0};
-        int result = runProtected(SWORD_POST_ACTION_VERIFY,
-                                  report, sizeof(report));
-        NSString *reportText = [self stringFromReport:report
-                                             capacity:sizeof(report)];
+        // Attempt the self-only escape (root + unsandbox) first, then verify
+        // the resulting state. Both run behind the same abort-to-error shim.
+        char escapeReport[8192] = {0};
+        int escResult = runProtected(SWORD_POST_ACTION_UNSANDBOX,
+                                     escapeReport, sizeof(escapeReport));
+        char verifyReport[8192] = {0};
+        int verifyResult = runProtected(SWORD_POST_ACTION_VERIFY,
+                                        verifyReport, sizeof(verifyReport));
+
+        NSString *escapeText = [self stringFromReport:escapeReport
+                                             capacity:sizeof(escapeReport)];
+        NSString *verifyText = [self stringFromReport:verifyReport
+                                             capacity:sizeof(verifyReport)];
         dispatch_async(dispatch_get_main_queue(), ^{
             self.postBusy = NO;
             [self.activityIndicator stopAnimating];
@@ -382,20 +390,24 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
             const int userEscapeBits = SWORD_VERIFY_ROOT_IDS |
                                        SWORD_VERIFY_VAR_READ |
                                        SWORD_VERIFY_VAR_WRITE;
-            if (result == -1000) {
+            if (escResult == -1000) {
                 self.statusLabel.text =
-                    @"KRW transport failed — app stayed alive";
+                    @"Escape transport failed — app stayed alive";
             }
-            else if (result < 0) {
+            else if (verifyResult == -1000) {
+                self.statusLabel.text =
+                    @"Verify transport failed — app stayed alive";
+            }
+            else if (escResult < 0) {
                 self.statusLabel.text = [NSString stringWithFormat:
-                    @"Post-check failed (%d) — app stayed alive", result];
+                    @"Escape skipped/denied (%d) — see log", escResult];
             }
-            else if ((result & userEscapeBits) == userEscapeBits) {
-                self.statusLabel.text = (result & SWORD_VERIFY_LABEL_CLEAR)
-                    ? @"Root + unsandbox indicated"
+            else if ((verifyResult & userEscapeBits) == userEscapeBits) {
+                self.statusLabel.text = (verifyResult & SWORD_VERIFY_LABEL_CLEAR)
+                    ? @"Root + unsandbox succeeded"
                     : @"Root + filesystem access; label not confirmed";
             }
-            else if ((result & userEscapeBits) == 0) {
+            else if ((verifyResult & userEscapeBits) == 0) {
                 self.statusLabel.text = @"KRW OK — still sandboxed";
             }
             else {
@@ -403,8 +415,11 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
             }
 
             [self appendLog:[NSString stringWithFormat:
+                @"\n=== Self-only escape attempt (result %d) ===\n%@\n",
+                escResult, escapeText]];
+            [self appendLog:[NSString stringWithFormat:
                 @"\n=== Automatic post-KRW verification (result %d) ===\n%@\n",
-                result, reportText]];
+                verifyResult, verifyText]];
         });
     });
 }
