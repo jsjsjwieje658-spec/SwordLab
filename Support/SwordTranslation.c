@@ -501,11 +501,13 @@ int sword_translation_probe(const sword_translation_request_t *request,
                        (unsigned long long)result->target_pte,
                        (unsigned long long)result->alias_pte);
     translation_report(report, report_size,
-                       "readback: original=%s alias=%s; walks: original=%s alias=%s; distinct=%s; alias_AP=%u writable=%s\n",
+                       "readback: original=%s alias=%s; walks: original=%s alias=%s; "
+                       "levels: original=%u alias=%u; distinct=%s; alias_AP=%u writable=%s\n",
                        result->original_readback_ok ? "match" : "mismatch",
                        result->alias_readback_ok ? "match" : "mismatch",
                        result->original_walk_ok ? "yes" : "no",
                        result->alias_walk_ok ? "yes" : "no",
+                       result->target_level, result->alias_level,
                        result->alias_distinct ? "yes" : "no",
                        (unsigned)((result->alias_pte >> 6) & 3),
                        result->alias_ap_writable ? "yes" : "no");
@@ -515,6 +517,26 @@ int sword_translation_probe(const sword_translation_request_t *request,
                            "write_candidate is diagnostic only; no write or RO-zone update performed.\n");
         return 0;
     }
+    if (!result->original_walk_ok) {
+        return probe_reject(report, report_size,
+                            "original target has no validated page-table walk");
+    }
+    if (!result->alias_walk_ok) {
+        return probe_reject(report, report_size,
+                            "alias has no validated page-table walk");
+    }
+    if (!result->alias_distinct) {
+        return probe_reject(report, report_size,
+                            "alias is not distinct from the target");
+    }
+    if (result->alias_level != SWORD_LEAF_LEVEL) {
+        return probe_reject(report, report_size,
+                            "alias is not an L3 leaf mapping");
+    }
+    if (!result->alias_ap_writable) {
+        return probe_reject(report, report_size,
+                            "alias AP bits are not writable at EL1");
+    }
     return probe_reject(report, report_size,
-                        "alias did not pass all read-only safety checks");
+                        "alias failed final safety checks");
 }

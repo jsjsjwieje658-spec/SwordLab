@@ -224,6 +224,25 @@ static void add_mapping(fixture_t *f, uint64_t va, uint64_t pa_page,
                                 0x3ULL | pte_flags;
 }
 
+// Convert only the alias's existing L2 entry into a block descriptor. The
+// direct-map fixture keeps the low 25 bits of the alias VA and target PA
+// equal, so the block still resolves to the same physical address.
+static void make_alias_l2_block(fixture_t *f)
+{
+    uint64_t i1 = l1_index(f->alias_va);
+    uint64_t i2 = l2_index(f->alias_va);
+    const uint64_t offmask = 0x1ffffffULL;
+
+    CHECK(i1 < sizeof(f->root) / sizeof(f->root[0]));
+    CHECK(i2 < TEST_TABLE_ENTRIES);
+    CHECK((f->root[i1] & 0x3ULL) == 0x3ULL);
+    int slot = find_l2(f, f->root[i1] & TEST_PA_MASK);
+    CHECK(slot >= 0);
+    CHECK((f->alias_va & offmask) == (f->target_pa & offmask));
+    f->l2_tables[slot][i2] =
+        ((f->target_pa & TEST_PA_MASK) & ~offmask) | 0x1ULL;
+}
+
 static void fixture_init(fixture_t *f, uint64_t target_va,
                          int alias_read_only, int alias_mismatch)
 {
@@ -329,6 +348,25 @@ static void test_read_only_alias_is_not_candidate(void)
     CHECK(rc == 1);
     CHECK(result.alias_readback_ok && result.alias_walk_ok);
     CHECK(!result.alias_ap_writable && !result.write_candidate);
+    free(f);
+}
+
+static void test_l2_block_alias_is_rejected_with_diagnostic(void)
+{
+    fixture_t *f = calloc(1, sizeof(*f));
+    CHECK(f != NULL);
+    fixture_init(f, TEST_TARGET_VA, 0, 0);
+    make_alias_l2_block(f);
+    sword_translation_result_t result;
+    char report[8192] = {0};
+    int rc = run_probe(f, &result, report, sizeof(report));
+    CHECK(rc == 1);
+    CHECK(result.original_walk_ok && result.alias_walk_ok);
+    CHECK(result.alias_mapping_ok && result.alias_readback_ok);
+    CHECK(result.target_level == 3 && result.alias_level == 2);
+    CHECK(!result.alias_ap_writable && !result.write_candidate);
+    CHECK(strstr(report, "levels: original=3 alias=2") != NULL);
+    CHECK(strstr(report, "alias is not an L3 leaf mapping") != NULL);
     free(f);
 }
 
@@ -443,6 +481,7 @@ int main(void)
 {
     test_valid_alias();
     test_read_only_alias_is_not_candidate();
+    test_l2_block_alias_is_rejected_with_diagnostic();
     test_alias_mismatch_is_rejected();
     test_cross_page_read_is_rejected();
     test_geometry_mismatch_fails_closed();
@@ -450,6 +489,6 @@ int main(void)
     test_invalid_profile_performs_no_reads();
     test_read_failure_fails_closed();
     test_silent_read_cannot_fake_metadata();
-    puts("SwordTranslation host tests: 9 passed");
+    puts("SwordTranslation host tests: 10 passed");
     return 0;
 }
