@@ -69,13 +69,18 @@ be crossed, never when a *zone element* boundary would be. So an 8-byte access a
 upper half fell into the neighbouring MAC Labels element, and on a write it would
 have corrupted another object.
 
-Every post-KRW access now goes through `sword_kread_bounded()` /
+Every post-KRW access goes through `sword_kread_bounded()` /
 `sword_kwrite_bounded()`, which clamp each 32-byte unit to the object that owns
-it: `mac_label` (0x20), `ucred` (0x80), `proc_ro` (0x80), `proc` (0x1000),
-`socket` (0x300). Writing slot 1 therefore read-modify-writes exactly
-`[label, label+0x20)` — one whole zone element, which is what Dopamine's
-8-byte `kwrite64` also stays inside. No interior 32-byte access remains anywhere
-in the file.
+it. **That was still not enough, and the phone said so:** the first version of
+the clamp bounded the label window to an *assumed* 0x20 `mac_label` element
+anchored at the label address, so writing slot 1 produced exactly
+`[label, label+0x20)`. On iOS 16.7.16 / A11 the label is not a separate 0x20
+element; it is 16 bytes embedded at the tail of a 0x90 credential, so the window
+ended 16 bytes past the credential and the device panicked with
+`buffer ...9890 of length 32 overflows object ...9810 of size 144 in zone [cred]`
+— see "Device evidence" below. The clamp is now driven by a geometry that is
+*measured at runtime* and the window is anchored against the end of the owning
+object, so no 32-byte access can cross an element boundary anywhere in the file.
 
 ### 3. The gate itself was wrong
 
@@ -124,6 +129,64 @@ listing, a real `/var/tmp` create-and-write, and the label readback, and returns
 inspect → elevate → verify → out-of-container filesystem probe in one press, and
 labels the result `UNSANDBOXED` only when the root ids and the `/var` write both
 hold.
+
+## Device evidence: iPhone10,5, iOS 16.7.16, A11
+
+The first run that actually wrote anything rebooted the phone, and the panic
+names the mistake precisely:
+
+```
+panic(cpu 5 caller 0xfffffff0251967c4): zone bound checks:
+buffer 0xffffffdddd2c9890 of length 32 overflows object 0xffffffdddd2c9810
+of size 144 in zone 0xfffffff0251e43c0[cred] @zalloc.c:1282
+Panicked task ... pid 3601: SwordLab
+```
+
+Read as data rather than as a crash:
+
+| Field | Meaning |
+| --- | --- |
+| `zone ...[cred]` | the target was a real `struct kauth_cred`, so `so_cred` was located correctly |
+| `object ... of size 144` | the `cred` zone element is **0x90**, not the 0x80 this project assumed |
+| `buffer 0x...9890` | `object + 0x80` = `ucred + UCRED_OFF_LABEL + 8`, i.e. the write started at the label itself |
+| `of length 32` | the ICMP6 transport's 32-byte window, which is `sizeof(struct icmp6_filter)` and cannot be smaller |
+| `overflows ... by 0x10` | 16 bytes landed in the following zone element, i.e. another process's credential |
+
+Because `cr_label` (0x78) resolves to `ucred + 0x80`, the MAC label on this
+kernel is **embedded in the tail of the credential**, not a separate
+`mac_label_zone` object: `ucred+0x80 .. ucred+0x90` is exactly 16 bytes, which is
+`ml_flags` + one slot. So `MAC_MAX_SLOTS == 1` here and **slot 1 does not exist**
+— writing it always corrupts the neighbour, which is what the old code did.
+
+That also settles why Dopamine succeeds where this project did not. Dopamine
+reaches the same conclusion from the other side: its arm64 (non-PPL) path writes
+**slot 0** (`BaseBin/launchdhook/src/jbserver/jbdomain_root.c:53`, guarded by
+`if (!host_is_arm64e())`), while slot 1 is only used on arm64e, where the label is
+a separate, larger object (`Application/Dopamine/Jailbreak/DOJailbreaker.m:282`).
+SwordLab copied the arm64e line unconditionally, so on an A11 it wrote outside
+the credential.
+
+### What changed because of it
+
+- `resolve_label_geometry()` classifies the label at runtime from the distance
+  between the credential and its `cr_label` value: embedded (extent 0x10, one
+  slot) or separate (extent 0x20, three slots). Nothing is keyed to a device
+  model or a build string, so a kernel that changed the layout is detected rather
+  than assumed.
+- Every slot access is bounded by the *owning* object, so a slot that would not
+  fit inside the element is refused instead of written. The bounded writer now
+  anchors its 32-byte window at the element end (`[cred+0x70, cred+0x90)` for the
+  slot at `cred+0x88`), which is why the same field write is now safe.
+- `clear_sandbox_label()` tries only the valid slots (slot 0 first for an embedded
+  label, matching Dopamine's arm64 path), reads the value back, and judges each
+  attempt by Dopamine's own test — `/var` readable — reverting any slot that did
+  not unsandbox before trying the next one.
+- The credential element size discovered from the geometry (`0x90` here) bounds
+  the `cr_uid`/`cr_gid` writes too, instead of the assumed 0x80.
+- `persist_report()` writes the escape log to the app's Documents directory
+  (`UIFileSharingEnabled` is now set, so it can be read from the Files app) before
+  each risky write. A reboot no longer destroys the evidence: the file says which
+  object and window were being used.
 
 ## Two differences from Dopamine that still matter
 
