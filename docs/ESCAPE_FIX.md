@@ -426,6 +426,89 @@ quite possibly shared with other processes, and writing `cr_uid = 0` into it mak
 `jbdomain_root.c` swaps the *pointer* (`proc_ucred_update(proc, ucred)`) and then
 clears a label slot, rather than editing ids in place.
 
+## linkedit-15: the kernelcache segment table, and why the symbol lookup failed
+
+`ksym-14` parsed the kernelcache header on the device and the answer came back useful
+immediately - including the reason the symbol table was not found:
+
+```
+kimage: MH_MAGIC_64 cputype=16777228 subtype=0 ncmds=25 segments=16
+  segment __TEXT        vm=0xfffffff021458000 file=0        size=0xb8000
+  segment __DATA_CONST  vm=+0xb8000   file=0xb8000    size=0xf8000
+  segment __TEXT_EXEC   vm=+0x1b0000  file=0x1b0000   size=0x680000
+  segment __KLD / __LASTDATA_CONST / __LAST / __KLDDATA       0x830000..0x840000
+  segment __DATA        vm=+0x840000  file=0x840000   size=0x24000
+  segment __BOOTDATA    vm=+0x8ec000  file=0x864000   size=0x40000
+  segment __PRELINK_TEXT vm=0xfffffff01f208000 file=0x97c000 size=0x7cc000
+kimage: symoff=9664680 stroff=9758648 not covered by any mapped segment
+```
+
+Four things follow, and the first is my bug:
+
+* **`ncmds` is 25 but the array held 16 segments**, so the walk stopped counting and dropped
+  exactly the commands that were still missing - `__LINKEDIT`, and the segment holding the
+  inpcb list heads (`inpcb+0x28 = kernel +0x8a9098`, `+0x38 = +0x8b37f0`, both inside
+  `+0x864000..+0x8ec000`, which no recorded segment covers). The report read
+  "not covered by any mapped segment", which sounded like a fact about iOS 16 and was a fact
+  about my array size. The cap is now 48, `segments_dropped` is printed so this cannot hide
+  again, and each segment shows `vm - kernel_base` next to its file offset - which matters,
+  because `__BOOTDATA` is at file `0x864000` but vm `+0x8ec000`, so a naive `base + fileoff`
+  translation would have produced wrong addresses rather than an honest failure.
+* `symoff = 0x9378a8` and `stroff = 0x94e7b8` both fall in the file gap between `__BOOTDATA`
+  (ends `0x8a4000`) and `__PRELINK_TEXT` (starts `0x97c000`) - where a `__LINKEDIT` belongs,
+  and the one the cap threw away.
+* **`so_proto` (`kernel +0x84bc20`) is inside `__DATA`**, not the read-only `__DATA_CONST`.
+  That is what makes the next question worth asking in one step: if a copy can store into
+  kernel `__DATA`, the real protosw can be edited in place and no fake object is needed.
+* All nine protosw targets and all four `socket+0x240..0x278` targets are inside
+  `__TEXT_EXEC`, consistent with the classifier results.
+
+Two words the device read at `kernel +0x5251d0`, round-tripped through the toolchain's
+`llvm-mc` (`0xf940f008` = `ldr x8, [x0, #480]`, `0xb9401908` = `ldr w8, [x8, #24]`):
+
+```
+ldr x8, [x0, #480]   ; 480 = 0x1e0 -> so_cred
+ldr w8, [x8, #24]    ; 24  = 0x18  -> cr_uid
+```
+
+A kernel function that begins by computing `so->so_cred->cr_uid`. That confirms
+`socket.cred = 0x1e0` and `ucred.cr_uid = 0x18` from the code actually running on the device
+rather than from my table - the strongest check this project has. The same pair of words also
+shows the classifier working in the negative direction: `socket+0x278 -> kernel +0x636524`
+starts with `0xf94017e8` = `ldr x8, [sp, #40]`, a load from the current frame, which cannot be
+an entry, so those slots hold pointers into the middle of routines and are not hijack targets.
+
+Fixes in the same pass:
+
+* `describe_pointer` printed the *value* under the label `pr_field`, so the log said "a member
+  points at code" but never **which** member - the one fact the hijack decision needs. Lines
+  now carry the slot (`proto+0x028`, `socket+0x240`) and NULL members are listed rather than
+  silently skipped.
+* `cputype` is printed next to `CPU_TYPE_ARM64`: the header says `0x0100000c`, i.e. arm64 and
+  not arm64e, so the architecture assumption under the whole offset table is now confirmed by
+  the kernelcache itself instead of by inference from `uname`.
+
+## The image write probe, and what it decides
+
+`linkedit-15` runs one new experiment, kept narrow deliberately: if the segment table contains
+`__DATA`, take its last 32 bytes, read them, and write a marker **only if the window reads as
+all zeroes**, then read back and restore. The value makes a successful store unmistakable
+(`0 -> 0x4b52574d41524b21`), and the location means nothing any code path uses is touched even
+briefly. Outcomes, each an answer:
+
+* `KERNEL IMAGE __DATA IS WRITABLE` - the protosw at `+0x84bc20` sits in that same segment, so
+  it can be edited in place; Dopamine's `kernel.c:220-229` fallback
+  (`kcall(ksymbol(mac_label_set), ...)`) becomes reachable on this transport, with the label
+  slot written by kernel code rather than by our copy.
+* `refused or lost: ... errno=14` - image memory is blocked too, leaving only a fake protosw
+  planted in memory already proven writable (the spray leaves ~22528 x 0x300 bytes of it) with
+  `socket+0x18` pointed at it.
+* `not zero-filled` - nothing was written, and the log says so.
+
+What the probe does not claim: that a result there says anything about the credential zone.
+The refusal pattern so far is region-shaped (`0xffffffde...` refuses; `0xffffffdf` and
+`0xffffffe0` accept), and kernel image addresses are a third case that had never been measured.
+
 ## ksym-14: the classifier in protosw-13b was wrong, and four kernel functions were reported as data
 
 The `protosw-13b` log from the device reads:
