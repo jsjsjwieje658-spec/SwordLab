@@ -275,6 +275,56 @@ bogus chain, still resolves the socket fields, and reports the refusals. The pro
 still recovers a fully shifted layout (14 corrections) inside the gate, so this is
 not safety bought by turning the feature off.
 
+### A wrong diagnosis I should record, and the first run that did not panic
+
+When the fourth log arrived I concluded the credential map had caused it, because it
+followed pointers and each follow was a 32-byte window. That was false: `safemap-5`
+had already stopped following pointers, and the device still rebooted with the same
+fault. Both panic 4 and panic 5 symbolize into `chain_reachable` like the three before
+them. The map was innocent - it was the one piece of the file already obeying the rule
+that the prober was breaking, and the address it printed was a neighbouring credential
+the prober had chased. The rule itself stands:
+
+> An address may only be used as a window start when `address + 32` stays inside the
+> zone element that owns it. Reads carry the same risk as writes.
+
+The 16:5x run of `tableonly-6` is the first report that is not a panic. KRW verified,
+the table came out intact, and then nothing was written:
+
+```
+[sword] escape build tableonly-6
+[sword] KRW verification succeeded
+Offset probing disabled: table values in use. ...
+iPhone10,5 Darwin 22.6.0 (arm64): inpcb.list=0x20/0x28 pcbinfo=0x38 socket=0x40
+   icmp6filt=0x150 ipi_zone=0x68 kt_name=0x10 socket.proto=0x18 usecount=0x22c
+   cred=0x1e0 last_pid=0x1e4 protosw.input=0x28 staticBase=0xfffffff007004000
+Offsets could not be resolved for this kernel, so no candidate address is
+trustworthy. No write attempted.      -> INSPECT -1, elevation -3, verify flags 0
+```
+
+That blockage was self-inflicted: `g_offsets_validated` was set only inside
+`sword_offsets_probe`, so the commit that turned probing off by default turned the
+escape off with it. The gate behaved correctly; it simply had no evidence left to act
+on.
+
+`tableconfirm-7` supplies that evidence without any blind chase, using the same
+reasoning the prober used minus the pointer guessing:
+
+| Check | Field | Why it can only mean what it says |
+| --- | --- | --- |
+| socket identity | `socket + usecount` | carries the `0x00001001` marker the exploit itself added, so this is the KRW socket |
+| credential | `socket + cred` | its target matches all six uid/gid fields of this process |
+| ownership | `socket + cred + 4` | equals `getpid()`, the syscall that last touched this socket |
+| proto chain | `socket + proto`, `protosw + input` | both resolve into kernel text |
+| geometry | `*(cred + 0x78)` | must read back as `cred + 0x80`; writes stay blocked otherwise |
+
+Every read lies in a span with evidence behind it (`SOCKET_SCAN_SPAN` for the socket -
+swept without faulting in all five builds - `UCRED_SIZE` for the credential, whose
+element the panics measured at 0x90). The write side is read-modify-write: `sword_kwrite
+_bounded()` reads the window, patches only the 8 bytes it owns and writes the window
+back, so clearing slot 0 at `cred + 0x88` rewrites `[cred+0x70, cred+0x90)` without
+disturbing the neighbours.
+
 ### The mechanism, which is the part worth knowing
 
 The transport does not write 8 bytes. `set_target_kaddr()` points the inpcb's
