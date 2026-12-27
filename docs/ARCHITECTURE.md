@@ -102,8 +102,9 @@ cross-framework symbol interposition and makes it explicit which module is
 being exercised. The app's one-button flow runs read-oriented verification
 helpers only; it does not expose an arbitrary-kernel-write or
 arbitrary-process API and does not automatically modify credentials or MAC
-labels. Low-level self-only write helpers remain hard-gated and are not called
-by the UI. See `docs/PPL_UNSANDBOX.md` for the PPL gate and safety boundary.
+labels. The low-level self-only write path is disabled after a zone-bound
+panic showed that 32-byte transport accesses cannot safely update an
+interior MAC-label slot. See `docs/PPL_UNSANDBOX.md` for details.
 
 The post-KRW actions run behind `sword_post_run_protected`, which turns a
 DarkSword socket-transport abort into an error result instead of allowing the

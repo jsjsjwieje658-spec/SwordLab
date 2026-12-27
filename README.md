@@ -16,9 +16,9 @@ automatically; there are no extra buttons to press.
 - These exploits can panic or reboot the device. Keep a backup and expect
   unstable behavior.
 - This is a research harness, not an installer. The one-button flow does not
-  modify credentials or sandbox labels. Low-level self-only post-KRW write
-  helpers are not exposed by the UI or run automatically; see
-  `docs/PPL_UNSANDBOX.md`. It has no persistence or arbitrary-process API.
+  modify credentials or sandbox labels. The low-level self-only post-KRW
+  write path is disabled; see `docs/PPL_UNSANDBOX.md`. It has no persistence
+  or arbitrary-process API.
 - The native snapshots in this repository do not implement the A18 path
   (`pe_v2` is a stub in both modules). The runner refuses `iPhone17,*` and
   newer model identifiers instead of entering an incomplete path.
@@ -32,8 +32,7 @@ automatically; there are no extra buttons to press.
 - The IPA produced by CI is intentionally **unsigned**. It must be signed with
   suitable entitlements before installation.
 - PPL is not bypassed by this build. The automatic post-KRW checks are
-  read-only. Any low-level write helper is hard-gated on arm64e and is not
-  invoked by the one-button flow.
+  read-only, and the low-level credential/label write path is disabled.
 - A KRW socket transport failure during a post-KRW check is caught by a
   protected runner. The app stays alive and reports that the check was aborted
   instead of claiming success.

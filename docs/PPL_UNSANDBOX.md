@@ -48,23 +48,34 @@ All post-KRW actions go through `sword_post_run_protected`. If DarkSword's
 socket transport hits its fatal `setsockopt` path, the protected runner returns
 an error and the app remains alive instead of exiting.
 
-The low-level self-only write helpers are not exposed by the one-button UI and
-are not invoked automatically. On a non-PPL arm64 device they would:
+The low-level credential/label write path is **disabled** in this build. A
+previous build exposed only a manual helper, but a panic log showed that its
+label-slot access was not transport-safe. The automatic flow is read-only.
 
-1. Backs up the relevant `ucred` windows and sandbox label slot.
-2. Writes only the POSIX uid/gid fields in the `ucred+0x18..0x37` and
-   `ucred+0x58..0x77` windows. It never rewrites the SMR/refcount header at
-   `ucred+0x00` or the label pointer at `ucred+0x78`.
-3. Checks `getuid()`/`getgid()`.
-4. Writes `-1` to MAC label slot 1 (the sandbox slot).
-5. Verifies `/var` listing and creates a temporary file in `/var/tmp`.
-6. Leaves the state active until **Restore** is pressed or the app exits.
+### Why the first kernel label check panicked
 
-The low-level write path is refused on arm64e unless a target-specific
-PPL/SPTM backend calls `sword_support_set_ppl_bypass_ready(1)` and supplies a
-write primitive that is valid for read-only kernel allocations. The current
-repository does not contain such a backend, so this is a hard gate, not a
-simulated success.
+On the tested iOS 16.7.16 kernel, a MAC Labels zone element is 32 bytes. The
+sandbox slot is at offset `0x10` inside that object. DarkSword's socket
+transport reads in 32-byte units even when the caller requests 8 bytes, so:
+
+```text
+kread64(label + 0x10)
+```
+
+became a 32-byte read starting at `object + 0x10`, ending at `object + 0x2f`.
+That crossed the end of a 32-byte zone object and triggered XNU's zone bound
+checks:
+
+```text
+zone bound checks: buffer ...39d0 of length 32 overflows
+object ...39c0 of size 32 in zone ... [MAC Labels]
+```
+
+This was a bug in the verification code, not a PPL denial and not evidence of
+a successful or failed unsandbox. The verifier now reads the whole 32-byte
+label object from its base and extracts slot 1 in userspace. The low-level
+write path is disabled rather than attempting a blind 32-byte write to an
+interior slot.
 
 ## Why there is no universal "PPL bypass for higher iOS"
 
@@ -85,8 +96,7 @@ self-test before it can unlock the post-KRW write path.
 
 ## Safety boundary
 
-This code is limited to the calling app's own credential. It does not patch
-other processes, steal launchd credentials, install hooks, modify system
-files, or persist anything. Restoring the original credential and label is
-provided because a failed or partial credential write can panic or destabilize
-the device.
+The automatic code is limited to reading the calling app's own credential and
+userspace sandbox probes. It does not patch other processes, steal launchd
+credentials, install hooks, modify system files, or persist anything. The
+previous credential/label write path is disabled.

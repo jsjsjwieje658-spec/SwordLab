@@ -335,6 +335,10 @@ uint64_t task_get_ipc_port_kobject(uint64_t task, mach_port_t port)
 #define UCRED_OFF_RGID             0x68
 #define UCRED_OFF_SVGID            0x6c
 #define UCRED_OFF_LABEL            0x78
+// On this kernel the MAC label zone element is 0x20 bytes. Slot 0 is at
+// +0x08 and slot 1 is at +0x10, so a direct 32-byte transport read starting at
+// +0x10 crosses the end of the zone object.
+#define MAC_LABEL_OBJECT_SIZE      0x20
 #define MAC_LABEL_OFF_SANDBOX_SLOT 0x10
 
 static uint64_t g_krw_socket_kaddr = 0;
@@ -366,11 +370,6 @@ static uint32_t read_le32(const uint8_t *p)
     uint32_t value;
     memcpy(&value, p, sizeof(value));
     return value;
-}
-
-static void write_le32(uint8_t *p, uint32_t value)
-{
-    memcpy(p, &value, sizeof(value));
 }
 
 static int is_kernel_pointer(uint64_t value)
@@ -605,6 +604,28 @@ int sword_post_inspect_self(char *report, size_t report_size)
     return 0;
 }
 
+static int read_mac_label_slot(uint64_t label, int slot, uint64_t *value_out)
+{
+    if (!value_out || slot < 0) {
+        return -1;
+    }
+    size_t offset = (size_t)(slot + 1) * sizeof(uint64_t);
+    if (offset + sizeof(uint64_t) > MAC_LABEL_OBJECT_SIZE) {
+        return -1;
+    }
+
+    // DarkSword's socket transport reads in 32-byte units even when the caller
+    // asks for 8 bytes. Read the whole in-bounds label object from its base
+    // instead of starting a 32-byte read at label+0x10, which overflows a
+    // 32-byte MAC Labels zone element and trips zone bound checks.
+    uint8_t object[MAC_LABEL_OBJECT_SIZE] = {0};
+    if (kreadbuf(label, object, sizeof(object)) != 0) {
+        return -1;
+    }
+    memcpy(value_out, object + offset, sizeof(uint64_t));
+    return 0;
+}
+
 int sword_post_verify_self(char *report, size_t report_size)
 {
     if (!report || report_size == 0) {
@@ -632,12 +653,18 @@ int sword_post_verify_self(char *report, size_t report_size)
     uint64_t ucred = 0, label = 0;
     if (find_self_ucred(&ucred, &label, NULL, report, report_size) == 0) {
         ucred_found = 1;
-        uint64_t slot = kread64(label + MAC_LABEL_OFF_SANDBOX_SLOT);
-        label_clear = slot == UINT64_MAX;
-        report_append(report, report_size,
-                      "sandbox label slot: %#llx (%s)\n",
-                      (unsigned long long)slot,
-                      label_clear ? "cleared" : "not cleared");
+        uint64_t slot = 0;
+        if (read_mac_label_slot(label, 1, &slot) == 0) {
+            label_clear = slot == UINT64_MAX;
+            report_append(report, report_size,
+                          "sandbox label slot: %#llx (%s)\n",
+                          (unsigned long long)slot,
+                          label_clear ? "cleared" : "not cleared");
+        }
+        else {
+            report_append(report, report_size,
+                          "sandbox label slot: unavailable (read failed)\n");
+        }
     }
     else {
         report_append(report, report_size,
@@ -699,6 +726,17 @@ int sword_post_unsandbox_self(char *report, size_t report_size)
         return -1;
     }
     report[0] = '\0';
+
+    report_append(report, report_size,
+                  "Low-level credential/label writes are disabled in this "
+                  "build: the socket transport uses 32-byte accesses and "
+                  "the MAC label slot is inside a 32-byte zone object. "
+                  "No write was attempted.\n");
+    return -7;
+}
+
+#if 0
+// Kept only as historical reference. It is not compiled into the framework.
 
     if (g_post_unsandboxed) {
         report_append(report, report_size,
@@ -797,6 +835,8 @@ int sword_post_unsandbox_self(char *report, size_t report_size)
                   "before relaunching if you do not want to keep this state.\n");
     return 0;
 }
+
+#endif
 
 int sword_post_restore_self(char *report, size_t report_size)
 {
