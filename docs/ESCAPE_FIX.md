@@ -320,7 +320,19 @@ reasoning the prober used minus the pointer guessing:
 
 Every read lies in a span with evidence behind it (`SOCKET_SCAN_SPAN` for the socket -
 swept without faulting in all five builds - `UCRED_SIZE` for the credential, whose
-element the panics measured at 0x90). The write side is read-modify-write: `sword_kwrite
+element the panics measured at 0x90).
+
+One gate had to be rewired before any of this could write. `ownerevidence-8` is that
+change: the ownership check introduced with `safemap-5` refused every write unless
+`so_last_pid` matched `getpid()` or the proc chain validated. The table places
+`so_last_pid` at `so_cred + 4`, which is the upper half of an eight-byte credential
+pointer, so the value read there is `0xffffff..` and can never equal a pid; with
+probing off there was no proc chain either, so the build would have printed
+`UNOWNED, writes refused` and done nothing. Ownership now rests on what the exploit
+actually knows - it publishes the socket only after finding the inpcb whose `icmp6filt`
+it overwrote through its own control socket, and the pcb's `so` pointer reads back as
+that socket, a mutual link between objects this process created - and the
+`so_last_pid` word is still printed, but only as information. The write side is read-modify-write: `sword_kwrite
 _bounded()` reads the window, patches only the 8 bytes it owns and writes the window
 back, so clearing slot 0 at `cred + 0x88` rewrites `[cred+0x70, cred+0x90)` without
 disturbing the neighbours.
