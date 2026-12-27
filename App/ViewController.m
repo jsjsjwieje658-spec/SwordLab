@@ -20,6 +20,7 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
 @property (nonatomic, strong) UISegmentedControl *exploitSelector;
 @property (nonatomic, strong) UIButton *runButton;
 @property (nonatomic, strong) UIButton *clipboardButton;
+@property (nonatomic, strong) UIButton *mapButton;
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UIActivityIndicatorView *activityIndicator;
 @property (nonatomic, strong) NSMutableString *pendingLog;
@@ -62,6 +63,13 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
     self.clipboardButton = [self buttonWithTitle:@"Copy All" action:@selector(copyTapped)];
     self.clipboardButton.backgroundColor = [UIColor colorWithWhite:0.20 alpha:1.0];
 
+    // Read-only: prints the credential / MAC-label layout measured from live
+    // memory, so a wrong assumption costs a screenshot instead of a reboot.
+    self.mapButton = [self buttonWithTitle:@"Map Label" action:@selector(mapTapped)];
+    self.mapButton.enabled = NO;
+    self.mapButton.alpha = 0.5;
+    self.mapButton.backgroundColor = [UIColor colorWithWhite:0.16 alpha:1.0];
+
     UIButton *clearButton = [self buttonWithTitle:@"Clear" action:@selector(clearTapped)];
     clearButton.backgroundColor = [UIColor colorWithWhite:0.14 alpha:1.0];
 
@@ -89,7 +97,8 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
     self.logView.alwaysBounceVertical = YES;
 
     UIStackView *buttonRow = [[UIStackView alloc] initWithArrangedSubviews:
-                              @[self.runButton, self.clipboardButton, clearButton]];
+                              @[self.runButton, self.mapButton,
+                                 self.clipboardButton, clearButton]];
     buttonRow.axis = UILayoutConstraintAxisHorizontal;
     buttonRow.spacing = 8;
     buttonRow.distribution = UIStackViewDistributionFillEqually;
@@ -231,6 +240,32 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
     dispatch_resume(source);
 }
 
+- (void)mapTapped
+{
+    if (!self.activeModuleHandle || self.postBusy) {
+        return;
+    }
+    int (*runProtected)(int, char *, size_t) = (int (*)(int, char *, size_t))
+        dlsym(self.activeModuleHandle, "sword_post_run_protected");
+    if (!runProtected) {
+        [self appendLog:@"[sword] no post-KRW export in the loaded module\n"];
+        return;
+    }
+    self.postBusy = YES;
+    [self appendLog:@"\n=== MAP LABEL (read only) ===\n"];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        char report[24576] = {0};
+        int result = runProtected(SWORD_POST_ACTION_MAP, report, sizeof(report));
+        NSString *text = [self stringFromReport:report capacity:sizeof(report)];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.postBusy = NO;
+            [self appendLog:text];
+            self.statusLabel.text = [NSString stringWithFormat:
+                @"Label map written (read only, result %d)", result];
+        });
+    });
+}
+
 - (void)runTapped
 {
     if (self.hasRun) {
@@ -291,6 +326,10 @@ typedef int (*sword_post_run_protected_fn)(int action, char *report,
         return 101;
     }
     self.activeModuleHandle = handle;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.mapButton.enabled = YES;
+        self.mapButton.alpha = 1.0;
+    });
 
     // Say which escape revision is installed before anything runs: a panic log
     // cannot identify its own build, and guessing wastes a device reboot.

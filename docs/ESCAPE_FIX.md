@@ -166,6 +166,42 @@ a separate, larger object (`Application/Dopamine/Jailbreak/DOJailbreaker.m:282`)
 SwordLab copied the arm64e line unconditionally, so on an A11 it wrote outside
 the credential.
 
+### Correction: the geometry fix did not stop the panic, and how that was proven
+
+Three panic logs arrived. Each SwordLab process in a panic names its loaded
+images by UUID in `binaryImages`, and the `LC_UUID` of every CI artifact can be
+read with `otool -l`, so the mapping is exact rather than inferred:
+
+| Panic | app UUID | DarkSword UUID | Build it identifies |
+| --- | --- | --- | --- |
+| 15:24:03 | `30865E30…` | `8659BA72…` | run 14 = `f3b470d`, before the fix |
+| 15:48:49 | `30865E30…` | `19BB3740…` | **run 15 = `4217221`, the geometry fix** |
+| 16:03:51 | `1D3AC792…` | `E740BFE0…` | **run 16 = `046f172`, fix + build id** |
+
+So the second and third panics came from builds that already contained
+`resolve_label_geometry()`, and all three still show a 32-byte window starting at
+`<cred element> + 0x80`. That rules out the explanation given in the previous
+revision of this document ("the device was still running the old IPA"): the
+assumption the code was built on — that `cr_label` points at the tail of *this*
+credential, so the write can be anchored against the credential end — does not
+hold on the device. Whatever value the field at `ucred+0x78` holds, it resolves to
+an address 0x80 inside a cred element while being neither inside nor close to the
+credential that was located, which is why the bounded writer still ended up
+planning the same window.
+
+The response is to stop guessing at all:
+
+- `g_label_proven` is set only when the kernel confirms the layout — a second
+  credential showing the same tail pattern at exactly the measured stride inside
+  the same zone page. Without that proof **no label byte is written**, and the
+  report says so.
+- `dump_credential_map()` prints `ucred-0x20 .. ucred+0x140` with every word
+  decoded (self-pointer, pointer into this credential, or pointer into a kernel
+  object with its first two words), read-only, both from INSPECT and from the new
+  "Map Label" button, and it is written to the on-disk escape log before anything
+  else happens. The next report therefore carries the actual layout instead of a
+  reboot.
+
 ### The mechanism, which is the part worth knowing
 
 The transport does not write 8 bytes. `set_target_kaddr()` points the inpcb's

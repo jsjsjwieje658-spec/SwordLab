@@ -155,6 +155,7 @@ Makefile             recursive build wrapper
 */Makefile           Theos build targets (frameworks + app)
 build_ipa.sh             stage + ldid-sign + package the IPA
 tools/                   Linux toolchain provisioning for CI
+tools/panic-build-id.py  match a panic log to the IPA that produced it (LC_UUID)
 docs/                    source analysis and provenance
 .github/workflows/       unsigned iOS build
 ```
