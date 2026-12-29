@@ -53,6 +53,11 @@ targets:
       - path: Support/SwordOffsets.c
       - path: Support/SwordTranslation.c
       - path: Support/SwordBacktrace.c
+      - path: Support/SwordKernel.c
+      - path: Support/SwordPTE.c
+      - path: Support/SwordPhysRW.c
+      - path: Support/SwordKcall.c
+      - path: Support/SwordArm64.c
     settings:
       base:
         PRODUCT_NAME: DarkSword
@@ -96,6 +101,11 @@ targets:
       - path: Support/SwordOffsets.c
       - path: Support/SwordTranslation.c
       - path: Support/SwordBacktrace.c
+      - path: Support/SwordKernel.c
+      - path: Support/SwordPTE.c
+      - path: Support/SwordPhysRW.c
+      - path: Support/SwordKcall.c
+      - path: Support/SwordArm64.c
     settings:
       base:
         PRODUCT_NAME: ClearSword
