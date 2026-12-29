@@ -63,12 +63,10 @@ bool sword_is_kcall_available(void)
     if (sword_host_is_arm64e()) {
         return gSystemInfo.jailbreakInfo.usesPACBypass != 0;
     }
-#if defined(__APPLE__) && defined(__has_builtin)
-#if __has_builtin(__builtin_available)
-    if (__builtin_available(iOS 16.0, *)) {
+#if defined(__APPLE__)
+    if (sword_support_darwin_at_least(16, 0, 0)) {
         return false;
     }
-#endif
 #endif
     return true;
 }

@@ -231,7 +231,7 @@ static uint64_t sword_physrw_pte_page_mask(void)
 static void sword_physrw_pte_flush_tlb(void)
 {
 #if defined(__APPLE__)
-    if (__builtin_available(iOS 27.0, *)) {
+    if (sword_support_darwin_at_least(27, 0, 0)) {
         /* TLB flush is unreliable on iOS 27; fall back to the slow way. */
         SWORD_USLEEP(80);
         SWORD_USLEEP(80);

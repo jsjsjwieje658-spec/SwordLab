@@ -498,12 +498,10 @@ static int sword_arm64_kcall_init(void)
         return -1;
     }
     /* Disabled on iOS 16+ (Dopamine: arm64_kcall_init returns -1 there). */
-#if defined(__has_builtin)
-#if __has_builtin(__builtin_available)
-    if (__builtin_available(iOS 16, *)) {
+#if defined(__APPLE__)
+    if (sword_support_darwin_at_least(16, 0, 0)) {
         return -1;
     }
-#endif
 #endif
     if (!koffsetof(thread, machine_contextData)) {
         return -1;
