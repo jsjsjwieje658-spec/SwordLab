@@ -112,6 +112,10 @@ uint64_t task_get_ipc_port_kobject(uint64_t task, mach_port_t port);
 uint64_t task_get_ipc_port_kobject(uint64_t task, uint32_t port);
 #endif
 
+// Kernel task kptr of the current task (Dopamine's task_self helper). Used by
+// the kcall module to resolve thread kobjects; returns 0 on hosts.
+uint64_t task_self(void);
+
 #ifdef __cplusplus
 }
 #endif
