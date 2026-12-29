@@ -442,8 +442,11 @@ extern sword_system_info_t gSystemInfo;
 #define SIGN(p) ((p) & BIT(55))
 #define UNSIGN_PTR(p) (SIGN(p) ? ((p) | kconstant(pointer_mask)) : ((p) & ~kconstant(pointer_mask)))
 
-/* XNU proc flag bits (proc.h). */
+/* XNU proc flag bits (proc.h). The iOS SDK's <sys/stat.h> already defines
+ * P_SUGID, so guard against redefinition when both headers are in scope. */
+#ifndef P_SUGID
 #define P_SUGID 0x00000100u
+#endif
 
 #ifdef __cplusplus
 }
