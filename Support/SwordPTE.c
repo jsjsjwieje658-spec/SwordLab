@@ -19,8 +19,8 @@
 
 #if defined(__APPLE__)
 #include <sys/sysctl.h>
+#include <sys/mman.h>
 #include <mach/mach.h>
-#include <sys/sysctl.h>
 #endif
 
 #define min(a, b) (((a) < (b)) ? (a) : (b))

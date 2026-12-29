@@ -21,6 +21,9 @@
 #include <pthread.h>
 #include <unistd.h>
 #include <time.h>
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
 
 #if defined(__aarch64__)
 #define SWORD_DMB() asm volatile("dmb sy")
