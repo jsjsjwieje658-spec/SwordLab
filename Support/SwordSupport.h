@@ -1,8 +1,10 @@
 // SwordLab compatibility layer
 // Derived from Dopamine's public libjailbreak interfaces (MIT).
-// Only the primitives required by the DarkSword / ClearSword test modules are
-// implemented here; this is not a replacement for Dopamine's full jailbreak
-// runtime.
+//
+// Shared types (kernel_primitives, gSystemInfo, kconstant/koffsetof/ksymbol)
+// live in SwordCore.h so that the physrw / page-table / kernel-object /
+// escape modules can also be built and tested on a plain host. This header
+// keeps the SwordLab-specific surface.
 
 #ifndef SWORD_SUPPORT_H
 #define SWORD_SUPPORT_H
@@ -10,97 +12,15 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <mach/mach.h>
-#include <mach/machine.h>
-#include <dispatch/dispatch.h>
+#include "SwordCore.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-typedef struct {
-    uint64_t unk;
-    uint64_t x[29];
-    uint64_t fp;
-    uint64_t lr;
-    uint64_t sp;
-    uint64_t pc;
-    uint32_t cpsr;
-    uint64_t other[70];
-} kRegisterState;
-
-#if defined(__APPLE__)
-typedef void (^kernel_map_accessor)(void *ptr);
-#else
-// Blocks are an Apple extension. The host-side syntax check uses a plain
-// function-pointer stand-in so the header stays parseable by a non-clang
-// compiler; nothing on the iOS build path changes.
-typedef void (*kernel_map_accessor)(void *ptr);
-#endif
-
-struct kernel_primitives {
-    int (*kreadbuf)(uint64_t kaddr, void *output, size_t size);
-    int (*kwritebuf)(uint64_t kaddr, const void *input, size_t size);
-    int (*physreadbuf)(uint64_t physaddr, void *output, size_t size);
-    int (*physwritebuf)(uint64_t physaddr, const void *input, size_t size);
-    unsigned krwMinSafeReadSize;
-    uint64_t (*kcall)(uint64_t func, int argc, const uint64_t *argv);
-    void (*kexec)(kRegisterState *state);
-    int (*kalloc_global)(uint64_t *addr, uint64_t size);
-    int (*kalloc_local)(uint64_t *addr, uint64_t size);
-    int (*kfree_global)(uint64_t addr, uint64_t size);
-    int (*kmap)(uint64_t pa, uint64_t size, void **uaddr);
-    int (*physaccess_mapped)(uint64_t pa, uint64_t size, kernel_map_accessor accessorBlock);
-    uint64_t (*vtophys)(uint64_t ttep, uint64_t va);
-    uint64_t (*phystokv)(uint64_t pa);
-};
-
-extern struct kernel_primitives gPrimitives;
-
-typedef struct {
-    struct {
-        uint64_t slide;
-        uint64_t staticBase;
-        uint64_t pointer_mask;
-        uint64_t smrBase;
-        uint64_t T1SZ_BOOT;
-    } kernelConstant;
-    struct {
-        struct {
-            uint64_t list_next;
-            uint64_t list_prev;
-            uint64_t pcbinfo;
-            uint64_t socket;
-            uint64_t icmp6filt;
-        } inpcb;
-        struct {
-            uint64_t ipi_zone;
-        } inpcbinfo;
-        struct {
-            uint64_t kt_zv_zv_name;
-        } kalloc_type_view;
-        struct {
-            uint64_t proto;
-            uint64_t usecount;
-        } socket;
-        struct {
-            uint64_t input;
-        } protosw;
-    } kernelStruct;
-} sword_system_info_t;
-
-extern sword_system_info_t gSystemInfo;
-
-#define kconstant(name) (gSystemInfo.kernelConstant.name)
-#define koffsetof(structname, member) (gSystemInfo.kernelStruct.structname.member)
-
-#define BIT(b) (1ULL << (b))
-#define SIGN(p) ((p) & BIT(55))
-#define UNSIGN_PTR(p) (SIGN(p) ? ((p) | kconstant(pointer_mask)) : ((p) & ~kconstant(pointer_mask)))
-
-// Initialise the small, version-dependent offset set used by these two
-// exploits. Returns 0 on success and -1 when the running Darwin version is
-// outside the table.
+// Initialise the small, version-dependent offset set used by the DarkSword and
+// ClearSword exploits, plus the escape stack. Returns 0 on success and -1 when
+// the running Darwin version is outside the table.
 int sword_support_init(void);
 // Darwin-version gate for kernel-layout decisions, read straight from
 // kern.osrelease. iOS release -> Darwin major: 15 -> 21, 16 -> 22, 17 -> 23,
@@ -115,7 +35,13 @@ void sword_support_set_krw_socket(uint64_t socket_kaddr);
 // the socket object.
 void sword_support_set_krw_socket_pair(uint64_t socket_kaddr, uint64_t pcb_kaddr);
 void sword_support_set_ppl_bypass_ready(int ready);
+// Mark the PAC bypass as ready (arm64e only). Selects the kcall path in
+// mac_label_set and the kcall branch of pmap_expand_range.
+void sword_support_set_pac_bypass_ready(int ready);
 
+// Kernel read/write routing. After the physrw primitive is installed these
+// dispatch through the physical backend exactly like Dopamine's
+// primitives.c: kreadbuf/kwritebuf first, then the phys backends.
 uint64_t kread64(uint64_t va);
 uint64_t kread_ptr(uint64_t va);
 uint32_t kread32(uint64_t va);
@@ -128,6 +54,49 @@ int kwrite8(uint64_t va, uint8_t v);
 int kreadbuf(uint64_t kaddr, void *output, size_t size);
 int kwritebuf(uint64_t kaddr, const void *input, size_t size);
 
+// Physical read/write through gPrimitives.physreadbuf/physwritebuf, with the
+// virtual fallback (phystokv + kreadbuf) exactly as Dopamine's primitives.c
+// does when only a kernel read/write backend is present.
+int physreadbuf(uint64_t physaddr, void *output, size_t size);
+int physwritebuf(uint64_t physaddr, const void *input, size_t size);
+uint64_t physread64(uint64_t pa);
+uint64_t physread_ptr(uint64_t pa);
+uint32_t physread32(uint64_t pa);
+uint16_t physread16(uint64_t pa);
+uint8_t physread8(uint64_t pa);
+int physwrite64(uint64_t pa, uint64_t v);
+int physwrite32(uint64_t pa, uint32_t v);
+int physwrite16(uint64_t pa, uint16_t v);
+int physwrite8(uint64_t pa, uint8_t v);
+
+// PAC-aware pointer write: on arm64e with a PAC bypass the value is signed
+// with the kernel's pacda gadget before the write, exactly as Dopamine's
+// kwrite_ptr. Returns -1 when the bypass is unavailable.
+int kwrite_ptr(uint64_t kaddr, uint64_t pointer, uint16_t salt);
+
+// Invoke a kernel function through the gPrimitives.kcall slot, exactly like
+// Dopamine's kcall(): writes the return value to *result. Returns 0 on
+// success, -1 when no kcall backend is installed.
+int kcall(uint64_t *result, uint64_t func, int argc, const uint64_t *argv);
+
+// Run fn(ptr) with the physical region [physaddr, physaddr+size) mapped in
+// the caller's address space, then unmap. Routes to the physrw/physrw_pte
+// backend's physaccess_mapped slot; returns 0 on success, -1 when no
+// physical backend is installed.
+int sword_physaccess_mapped(uint64_t physaddr, size_t size,
+                            void (*fn)(void *ptr));
+
+// Resolve a kernel symbol address from the live kernel image (LC_SYMTAB).
+// Returns the slid address, or 0 when the symbol or the symbol table is
+// unavailable. SPTM-image symbols are resolved too (see sword_sptm_init).
+uint64_t sword_ksym(const char *name);
+
+// Fill base/slide kernel constants (base, virtBase, physBase, physSize,
+// cpuTTEP, and the SPTM/TXM bases + slides) from live kernel symbols, the
+// port of Dopamine's jbinfo_initialize_boot_constants(). Requires the kernel
+// image to be parsed; call once at exploit init after the slide is known.
+void sword_init_boot_constants(void);
+
 // Convert the upstream modules' fatal exit() paths into a failed run so the
 // log remains visible in the test app.
 typedef int (*sword_exploit_init_fn)(const char *flavor);
@@ -137,7 +106,11 @@ void sword_abort(int code) __attribute__((noreturn));
 // The iOS 15 DarkSword IOSurface fallback needs this helper. The test app
 // currently focuses on the socket primitive used by iOS 16 and later, so a
 // best-effort implementation is provided and logs when it is unavailable.
+#if defined(__APPLE__)
 uint64_t task_get_ipc_port_kobject(uint64_t task, mach_port_t port);
+#else
+uint64_t task_get_ipc_port_kobject(uint64_t task, uint32_t port);
+#endif
 
 #ifdef __cplusplus
 }

@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "SwordCore.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -106,6 +108,30 @@ int sword_offsets_cache_store(const sword_offset_env_t *env,
 // Human readable one-line description of the fields the exploit depends on.
 void sword_offsets_describe(const sword_offset_set_t *set, char *buffer,
                             size_t buffer_size);
+
+// Target context for sword_offsets_set_defaults().
+typedef struct {
+    int is_arm64e;    /* host_is_arm64e(): arm64e PAC pointers in the kernel */
+    int has_jitbox;   /* A15+/M2+ CPU families (BLIZZARD_AVALANCHE and up) */
+    int is_a11;       /* CPUFAMILY_ARM_MONSOON_MISTRAL */
+    int is_a13_a14;   /* CPUFAMILY_ARM_LIGHTNING_THUNDER / FIRESTORM_ICESTORM */
+    int has_sptm;     /* ksymbol(SPTMArgs) != 0: SPTM/TXM kernel */
+    int kernel_el;    /* kconstant(kernel_el): EL1 or EL2 pmap layout */
+    uint32_t proc_struct_size; /* sizeof(struct proc), iOS 16.4-only check */
+    uint32_t darwin_major;
+    uint32_t darwin_minor;
+    uint32_t darwin_patch;
+} sword_offset_defaults_ctx_t;
+
+// Seed `info` with the Dopamine jbinfo_initialize_hardcoded_offsets() table:
+// the version/chip-gated kernelStruct offsets and kernelConstant values,
+// translated faithfully from Dopamine's info.c. Version gates compare the
+// Darwin release numerically, exactly like Dopamine's string comparisons on
+// well-formed releases. Does not touch fields Dopamine leaves at their zero
+// default (notably kernelStruct.thread.*, which the kernel-side XPF component
+// supplies at runtime in Dopamine).
+void sword_offsets_set_defaults(sword_system_info_t *info,
+                                const sword_offset_defaults_ctx_t *ctx);
 
 #ifdef __cplusplus
 }

@@ -57,6 +57,14 @@ jobs:
             -o /tmp/test_sword_arm64
           /tmp/test_sword_arm64
 
+      - name: Host tests (Dopamine offset table)
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then CC=$(command -v clang || command -v gcc); else CC=gcc; fi
+          "$CC" -std=c11 -Wall -Wextra -Werror -pedantic -ISupport \
+            Tests/test_sword_defaults.c Support/SwordOffsets.c \
+            -o /tmp/test_sword_defaults
+          /tmp/test_sword_defaults
+
       - name: Cache Theos, iOS toolchain and SDK
         uses: actions/cache@v4
         with:
