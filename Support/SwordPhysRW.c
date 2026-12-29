@@ -133,7 +133,7 @@ static int sword_physrw_physwritebuf(uint64_t pa, const void *input,
     return 0;
 }
 
-static int sword_physrw_physaccess_mapped(uint64_t pa, size_t size,
+static int sword_physrw_physaccess_mapped(uint64_t pa, uint64_t size,
                                           void (*fn)(void *ptr))
 {
     (void)size;
@@ -413,7 +413,7 @@ static void sword_pte_access_run(void *ua, void *ctxp)
     io->fn((void *)((uintptr_t)ua + (io->pa & sword_physrw_pte_page_mask())));
 }
 
-static int sword_physrw_pte_physaccess_mapped(uint64_t pa, size_t size,
+static int sword_physrw_pte_physaccess_mapped(uint64_t pa, uint64_t size,
                                               void (*fn)(void *ptr))
 {
     uint64_t pageMask = sword_physrw_pte_page_mask();
