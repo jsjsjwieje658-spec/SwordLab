@@ -7,6 +7,7 @@
 #include "SwordTranslation.h"
 #include "SwordKernel.h"
 #include "SwordPTE.h"
+#include "SwordPhysRW.h"
 
 #if __APPLE__
 #include <mach/machine.h>
@@ -4269,6 +4270,50 @@ int sword_post_unsandbox_self(char *report, size_t report_size)
                       "Credential ownership unproven; no write attempted.\n");
         return -3;
     }
+
+    /*
+     * Initialize the physical-mapping write backend BEFORE any credential or
+     * MAC-label write. On iOS 16+ PPL marks the ucred/mac_label zones as
+     * read-only at the page-table level, and the socket transport's
+     * kernel-side copy checks destination page permissions, so a write there
+     * returns EFAULT (stage -3). The physrw PTE backend maps physical memory
+     * through a magic page table with write permissions, bypassing the PPL
+     * page-permission check. This mirrors Dopamine's flow, which calls
+     * physrw_pte_init() before elevatePrivileges().
+     *
+     * sword_physrw_pte_init NULLs gPrimitives.kreadbuf/kwritebuf and installs
+     * physreadbuf/physwritebuf; from then on kreadbuf/kwritebuf route through
+     * sword_kreadbuf_phys/sword_kwritebuf_phys, which translate kernel VAs to
+     * physical addresses and write through the magic PT.
+     */
+    if (sword_device_supports_physrw_pte()) {
+        int pte_r = sword_pte_init(0);
+        if (pte_r != 0) {
+            report_append(report, report_size,
+                          "sword_pte_init failed (%d); falling back to the "
+                          "socket transport (credential/label writes may EFAULT).\n",
+                          pte_r);
+        } else {
+            int physrw_r = sword_physrw_pte_init(false, 0);
+            if (physrw_r != 0) {
+                report_append(report, report_size,
+                              "sword_physrw_pte_init failed (%d); falling back "
+                              "to the socket transport (credential/label writes "
+                              "may EFAULT).\n",
+                              physrw_r);
+            } else {
+                report_append(report, report_size,
+                              "physrw PTE backend initialized: kernel accesses now "
+                              "route through the magic page table, bypassing PPL "
+                              "page-permission checks.\n");
+            }
+        }
+    } else {
+        report_append(report, report_size,
+                      "physrw PTE unsupported on this device; using the socket "
+                      "transport (credential/label writes may EFAULT).\n");
+    }
+    persist_report(report, report_size);
 
     // The id write and the label write are independent attempts, and they are not
     // equally likely to work. The device log for geomprobe-9 shows a value-changing
