@@ -761,6 +761,29 @@ uint64_t task_self(void)
 #endif
 }
 
+uint64_t sword_task_self_via_port(void)
+{
+#if __APPLE__
+    // mach_task_self() returns the task port name, which on iOS is the
+    // kernel address of the ipc_port. The ipc_port's first member is
+    // ipc_object, whose first member is the inline kobject; kobject.ko_task
+    // sits at +8 (ko_ops at +0, ko_task at +8 on arm64). Walking this needs
+    // no kernel symbol, so it works on iOS 16.7 where the symtab is unmapped
+    // and ksymbol(allproc) returns 0.
+    uint64_t task_port = (uint64_t)mach_task_self();
+    if (!task_port || task_port < 0xffffff0000000000ULL) {
+        return 0;
+    }
+    uint32_t kobj_off = (uint32_t)koffsetof(ipc_port, kobject);
+    uint64_t ko = task_port + kobj_off;
+    uint64_t task = kread_ptr(ko + 8);
+    return task;
+#else
+    (void)0;
+    return 0;
+#endif
+}
+
 uint64_t task_get_ipc_port_kobject(uint64_t task, uint32_t port)
 {
 #if __APPLE__

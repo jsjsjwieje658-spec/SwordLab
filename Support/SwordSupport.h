@@ -86,6 +86,17 @@ int kcall(uint64_t *result, uint64_t func, int argc, const uint64_t *argv);
 int sword_physaccess_mapped(uint64_t physaddr, size_t size,
                             void (*fn)(void *ptr));
 
+/*
+ * Resolve this process's kernel task address WITHOUT any kernel symbol, by
+ * walking the Mach task port the kernel hands out. mach_task_self() returns
+ * the port name, which on iOS is the kernel address of the ipc_port; the
+ * ipc_port's inline kobject (ipc_port.kobject offset) holds ko_task at +8
+ * (kobject.ko_ops at +0, ko_task at +8 on arm64). This is the symbol-free
+ * route to the task struct that sword_physrw_pte_handoff needs, and it works
+ * on iOS 16.7 where the kernel symtab is unmapped and ksymbol(allproc) is 0.
+ */
+uint64_t sword_task_self_via_port(void);
+
 // Resolve a kernel symbol address from the live kernel image (LC_SYMTAB).
 // Returns the slid address, or 0 when the symbol or the symbol table is
 // unavailable. SPTM-image symbols are resolved too (see sword_sptm_init).
