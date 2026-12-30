@@ -1353,6 +1353,39 @@ static int sword_mac_label_get_bounded(uint64_t label, int slot, uint64_t *value
                             g_label_owner, g_label_owner_size);
 }
 
+/*
+ * Dopamine's 0 == -1 mapping (kernel.c mac_label_get/set) applied on top of
+ * the bounded accessors. The unsandbox flow must go through these, not
+ * straight to sword_mac_label_set/get in SwordKernel.c: the socket transport
+ * expands every access to a 32-byte window starting at the requested address,
+ * so an 8-byte write at label+8 (slot 0) covers [label+8, label+40) and
+ * overflows a 0x20-byte MAC-label zone object by 8 bytes. Confirmed on
+ * iPhone10,5 / iOS 16.7.16:
+ *   zone bound checks: buffer 0xffffffdd44342848 of length 32 overflows
+ *   object 0xffffffdd44342840 of size 32 in zone [MAC Labels]
+ * compute_window() keeps each 32-byte window inside g_label_owner, so the
+ * bounded route cannot spill into the neighbouring zone element.
+ */
+static uint64_t sword_mac_label_get_mapped(uint64_t label, int slot)
+{
+    uint64_t value = 0;
+    if (sword_mac_label_get_bounded(label, slot, &value) != 0) {
+        return 0;
+    }
+    if (!gSystemInfo.kernelStruct.proc_ro.exists && value == 0) {
+        value = (uint64_t)-1;
+    }
+    return value;
+}
+
+static void sword_mac_label_set_mapped(uint64_t label, int slot, uint64_t value)
+{
+    if (!gSystemInfo.kernelStruct.proc_ro.exists && value == (uint64_t)-1) {
+        value = 0;
+    }
+    sword_mac_label_set_bounded(label, slot, value);
+}
+
 // ---------------------------------------------------------------------------
 // Capability report
 // ---------------------------------------------------------------------------
@@ -3985,7 +4018,7 @@ static int clear_sandbox_label(char *report, size_t report_size)
       if (want == 0 && !gSystemInfo.kernelStruct.proc_ro.exists) {
         want_effective = (uint64_t)-1;
       }
-      uint64_t previous = sword_mac_label_get(g_self_label, slot);
+      uint64_t previous = sword_mac_label_get_mapped(g_self_label, slot);
       if (previous == want_effective) {
         continue;  /* already set this way, nothing to learn from it */
       }
@@ -4004,8 +4037,8 @@ static int clear_sandbox_label(char *report, size_t report_size)
       // sword_mac_label_set is void (Dopamine's mac_label_set writes through
       // the kcall and never reports a distinct failure); the readback check
       // below is the verification that the write landed.
-      sword_mac_label_set(g_self_label, slot, want);
-      uint64_t readback = sword_mac_label_get(g_self_label, slot);
+      sword_mac_label_set_mapped(g_self_label, slot, want);
+      uint64_t readback = sword_mac_label_get_mapped(g_self_label, slot);
       if (readback != want_effective) {
         report_append(report, report_size,
                       "MAC label slot %d read back %#llx instead of %#llx.\n",
@@ -4017,7 +4050,7 @@ static int clear_sandbox_label(char *report, size_t report_size)
         report_append(report, report_size,
                       "MAC label slot %d = %#llx landed but /var is still "
                       "denied; reverting.\n", slot, (unsigned long long)want);
-        sword_mac_label_set(g_self_label, slot, previous);
+        sword_mac_label_set_mapped(g_self_label, slot, previous);
         persist_report(report, report_size);
         continue;
       }
@@ -4195,7 +4228,7 @@ static void restore_label(char *report, size_t report_size)
     if (g_label_slot_used < 0) {
         return;
     }
-    sword_mac_label_set(g_self_label, g_label_slot_used, g_label_backup);
+    sword_mac_label_set_mapped(g_self_label, g_label_slot_used, g_label_backup);
     g_label_slot_used = -1;
 }
 
