@@ -771,12 +771,26 @@ uint64_t sword_task_self_via_port(void)
     // no kernel symbol, so it works on iOS 16.7 where the symtab is unmapped
     // and ksymbol(allproc) returns 0.
     uint64_t task_port = (uint64_t)mach_task_self();
+    fprintf(stderr, "[sword] task_self_via_port: task_port=%#llx\n",
+            (unsigned long long)task_port);
     if (!task_port || task_port < 0xffffff0000000000ULL) {
         return 0;
     }
     uint32_t kobj_off = (uint32_t)koffsetof(ipc_port, kobject);
     uint64_t ko = task_port + kobj_off;
     uint64_t task = kread_ptr(ko + 8);
+    fprintf(stderr, "[sword] task_self_via_port: kobj_off=%#x ko=%#llx task=%#llx\n",
+            kobj_off, (unsigned long long)ko, (unsigned long long)task);
+    if (!task) {
+        /* Fallback: ipc_object.io_kobject may be at offset 0 if ipc_object
+         * is the first member of ipc_port; ko_task still at +8. */
+        uint64_t task0 = kread_ptr(task_port + 8);
+        fprintf(stderr, "[sword] task_self_via_port: fallback offset0 task=%#llx\n",
+                (unsigned long long)task0);
+        if (task0) {
+            task = task0;
+        }
+    }
     return task;
 #else
     (void)0;

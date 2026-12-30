@@ -17,6 +17,7 @@
 
 #include <errno.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -505,7 +506,10 @@ int sword_physrw_pte_init(bool received_handoff, uint64_t asid_ptr)
         // port walk (sword_task_self_via_port) replaces the allproc-based
         // proc_find, which fails on iOS 16.7 where the symtab is unmapped.
         uint64_t task = sword_task_self_via_port();
+        fprintf(stderr, "[sword] physrw_pte_init: task=%#llx\n",
+                (unsigned long long)task);
         int r = sword_physrw_pte_handoff(task, &asid);
+        fprintf(stderr, "[sword] physrw_pte_init: handoff=%d\n", r);
         if (r != 0) {
             return r;
         }
